@@ -34,19 +34,19 @@ const routes: RouteRecordRaw[] = [
         path: 'home',
         name: 'home',
         component: () => import('@/views/home/index.vue'),
-        meta: { title: '首页' }
+        meta: { title: '首页', requireAuth: true }
       },
       {
         path: 'news/:id',
         name: 'news-detail',
         component: () => import('@/views/detail/NewsDetail.vue'),
-        meta: { title: '资讯详情' }
+        meta: { title: '资讯详情', requireAuth: true }
       },
       {
         path: 'item/:id',
         name: 'item-detail',
         component: () => import('@/views/detail/ItemDetail.vue'),
-        meta: { title: '物品详情' }
+        meta: { title: '物品详情', requireAuth: true }
       },
       {
         path: 'publish',
@@ -58,13 +58,13 @@ const routes: RouteRecordRaw[] = [
         path: 'forum',
         name: 'forum-list',
         component: () => import('@/views/forum/ForumList.vue'),
-        meta: { title: '讨论论坛' }
+        meta: { title: '讨论论坛', requireAuth: true }
       },
       {
         path: 'forum/post/:id',
         name: 'post-detail',
         component: () => import('@/views/forum/PostDetail.vue'),
-        meta: { title: '帖子详情' }
+        meta: { title: '帖子详情', requireAuth: true }
       },
       {
         path: 'forum/edit',

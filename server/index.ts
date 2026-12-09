@@ -14,7 +14,7 @@ import { ZodError } from 'zod'
 
 import { PORT, HOST, DIST_DIR, UPLOAD_DIR } from './config'
 import db from './db'
-import { optionalAuth } from './auth'
+import { optionalAuth, requireAuth } from './auth'
 import usersRoutes from './routes/users'
 import itemsRoutes from './routes/items'
 import newsRoutes from './routes/news'
@@ -59,6 +59,23 @@ app.use((req, res, next) => {
   next()
 })
 
+/**
+ * 全局登录门禁：除健康检查与飞书认证端点外，所有 /api 请求必须携带有效会话。
+ * 防止外部人员绕过前端直接调用数据接口获取内部信息。
+ */
+const PUBLIC_API_PATHS = new Set([
+  '/health',
+  '/auth/logout',
+  '/feishu/auth/config',
+  '/feishu/auth/silent',
+  '/feishu/auth/start',
+  '/feishu/auth/callback'
+])
+app.use('/api', (req, res, next) => {
+  if (req.user || PUBLIC_API_PATHS.has(req.path)) return next()
+  res.status(401).json({ message: '请先登录' })
+})
+
 app.get('/api/health', (_req, res) => {
   try {
     db.prepare('SELECT 1').get()
@@ -78,7 +95,7 @@ app.use('/api', feishuRoutes)
 
 /* ------------------------------ 静态资源 ------------------------------ */
 
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', fallthrough: false }))
+app.use('/uploads', requireAuth, express.static(UPLOAD_DIR, { maxAge: '7d', fallthrough: false }))
 app.use(express.static(DIST_DIR, { index: false, maxAge: '1h' }))
 
 app.use('/api', (_req, res) => {
