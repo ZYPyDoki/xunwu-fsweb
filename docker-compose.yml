@@ -1,0 +1,20 @@
+# ============================================================
+# docker-compose.yml（可选路线，与 PM2 二选一）
+# 宝塔面板 → Docker → 编排模板 → 粘贴本文件 → 部署即可。
+# 数据落在宿主机 ./data 目录，备份仍然只需要备份这一个目录。
+# ============================================================
+services:
+  app:
+    build: .
+    image: xyswzlxt:latest
+    container_name: xyswzlxt
+    restart: unless-stopped
+    ports:
+      # 只监听本机，外部访问仍走宝塔 Nginx 反向代理
+      - '127.0.0.1:3000:3000'
+    environment:
+      APP_ROOT: /app
+      DATA_DIR: /data
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data

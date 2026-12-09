@@ -1,0 +1,49 @@
+// ============================================================
+// src/styles/variables.less
+// 职责：1) 覆盖 Arco Design Vue 的 Less 主题变量（主色）
+//       2) 定义项目自定义主题变量（卡片圆角、页面背景等）
+// 说明：数值严格对齐飞书开放平台 Universe Design 设计规范
+//       （色彩 / 字体 / 样式 / 响应式设计指南）。
+//       本文件仅含变量声明、不输出 CSS，由 vite.config.ts 的
+//       less.additionalData 全局注入到每个 Less 编译单元，
+//       因此自定义变量可在任意 .less 中直接使用，无需手动 @import。
+// 注意：Arco 组件样式需经 ArcoResolver({ importStyle: 'less' })
+//       走 Less 源码编译，主题覆盖才会生效。
+// ============================================================
+
+// ---------- Arco 主色覆盖（色板 1-10，6 号主色 = 飞书品牌色）----------
+@arcoblue-1: #f0f4ff;
+@arcoblue-2: #e0e9ff;
+@arcoblue-3: #c2d4ff;
+@arcoblue-4: #94b4ff;
+@arcoblue-5: #7aa2ff;
+@arcoblue-6: #1456f0; // 飞书品牌主色
+@arcoblue-7: #0442d2;
+@arcoblue-8: #002f9e;
+@arcoblue-9: #002270;
+@arcoblue-10: #002270;
+
+// ---------- Arco 功能色覆盖（对齐飞书功能色）----------
+@green-6: #35bd4b; // 成功填充
+@green-7: #32a645; // 成功文字
+@orange-6: #ff811a; // 警告填充
+@orange-7: #ed6d0c; // 警告文字
+@red-6: #f54a45; // 错误
+
+// ---------- 项目自定义变量 ----------
+// 说明：颜色类变量映射到 global.less 中定义的运行时 CSS 变量（--lf-*），
+//       取值严格等于设计值（应用仅保留浅色主题）。
+@primary-color: #1456f0; // 主色别名（= @arcoblue-6，飞书品牌色）
+@card-radius: 10px; // 卡片圆角（Radius-L）
+@control-radius: 6px; // 按钮 / 输入框圆角（Radius-S）
+@tag-radius: 4px; // 标签圆角
+@dialog-radius: 8px; // 对话框圆角
+@page-bg: var(--lf-page-bg); // 页面背景（半透明，壁纸透出）
+@card-bg: var(--lf-card-bg); // 卡片背景（磨砂玻璃：95% 白）
+@header-bg: var(--lf-header-bg); // 顶栏 / 底栏背景（更透，突出磨砂感）
+@text-primary: var(--lf-text-primary); // 文字主色 #1F2329
+@text-secondary: var(--lf-text-secondary); // 辅助文字 #646A73
+@text-tertiary: var(--lf-text-tertiary); // 三级文字 #8F959E
+@shadow-card: 0 2px 2px rgba(31, 35, 39, 0.06); // 移动端卡片 S1
+@shadow-float: 0 4px 8px rgba(31, 35, 39, 0.09); // 浮层 S3
+@shadow-up: 0 -2px 6px rgba(31, 35, 39, 0.08); // 底部栏 shadow-up S2
