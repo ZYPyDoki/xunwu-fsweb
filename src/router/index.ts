@@ -83,6 +83,12 @@ const routes: RouteRecordRaw[] = [
         name: 'profile',
         component: () => import('@/views/profile/index.vue'),
         meta: { title: '我的', requireAuth: true }
+      },
+      {
+        path: 'messages',
+        name: 'messages',
+        component: () => import('@/views/notify/index.vue'),
+        meta: { title: '消息中心', requireAuth: true }
       }
     ]
   },
@@ -129,6 +135,12 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-logs',
         component: () => import('@/views/admin/LogViewer.vue'),
         meta: { requireAuth: true, requireAdmin: true, title: '操作日志' }
+      },
+      {
+        path: 'claims',
+        name: 'admin-claims',
+        component: () => import('@/views/admin/ClaimManage.vue'),
+        meta: { requireAuth: true, requireAdmin: true, title: '认领核验' }
       }
     ]
   },

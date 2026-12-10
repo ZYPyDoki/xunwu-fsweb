@@ -134,7 +134,7 @@ import { IconPlus } from '@arco-design/web-vue/es/icon'
 import ItemCard from '@/components/ItemCard.vue'
 import NewsFeed from './NewsFeed.vue'
 import { useItemStore } from '@/stores/item'
-import { useToast } from '@/composables/useToast'
+
 import type { ItemType, LostItem } from '@/types'
 
 type HomeTab = 'all' | 'lost' | 'found' | 'news'
@@ -145,7 +145,7 @@ const SEARCH_DEBOUNCE = 300
 const route = useRoute()
 const router = useRouter()
 const itemStore = useItemStore()
-const toast = useToast()
+
 
 const activeTab = ref<HomeTab>('all')
 const keyword = ref('')
@@ -268,9 +268,9 @@ function goDetail(item: LostItem): void {
   router.push(`/item/${item.id}`)
 }
 
-/** 「我捡到了」：仅记录意图，引导到详情页联系失主（真实认领在详情页） */
-function onIFound(): void {
-  toast.info('已记录，请到详情页查看失主联系方式')
+/** 「我捡到了」：进入详情页走认领申请（申请 → 核验 → 归还归档） */
+function onIFound(item: LostItem): void {
+  router.push(`/item/${item.id}`)
 }
 
 /* ---------------- 发布入口 ---------------- */

@@ -97,6 +97,38 @@ export const http = {
   }
 }
 
+/**
+ * 上传前压缩：长边不超过 1280px，输出 WebP（质量 0.82）。
+ * GIF（动图）与 200KB 以下的小图原样上传；压缩后更大或浏览器不支持时回退原图。
+ */
+export async function compressImage(
+  file: File,
+  maxEdge = 1280,
+  quality = 0.82
+): Promise<File> {
+  if (file.type === 'image/gif' || file.size < 200 * 1024) return file
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = Math.max(1, Math.round(bitmap.height * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return file
+    ctx.drawImage(bitmap, 0, 0, width, height)
+    bitmap.close?.()
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/webp', quality)
+    )
+    if (!blob || blob.size >= file.size) return file
+    return new File([blob], `${file.name.replace(/\.\w+$/, '')}.webp`, { type: 'image/webp' })
+  } catch {
+    return file
+  }
+}
+
 /** 上传图片并返回可访问 URL；失败返回空字符串，错误已由上层提示 */
 export async function uploadImage(file: File): Promise<string> {
   const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
@@ -108,8 +140,9 @@ export async function uploadImage(file: File): Promise<string> {
     Message.error('图片不能超过 5MB')
     return ''
   }
+  const compressed = await compressImage(file)
   const data = new FormData()
-  data.append('file', file)
+  data.append('file', compressed)
   try {
     const result = await http.upload<{ url: string }>('/uploads', data)
     return result.url

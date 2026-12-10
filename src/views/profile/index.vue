@@ -89,8 +89,8 @@
     >
       <a-alert type="info" class="feishu-alert">
         在飞书群「设置 → 群机器人 → 添加自定义机器人」获取 Webhook，填入后，
-        新帖、新回复、用户封禁、资讯发布将自动推送卡片到群。浏览器直连可能受跨域限制，
-        失败时会在页面提示。
+        命中匹配 / 认领进展 / 超期下架的提醒会合并成一张卡片推送到群，免打扰时段不推。
+        默认不做全量提醒（新帖、新回复等需下方开关显式开启）。
       </a-alert>
       <div class="setting-row feishu-enable-row">
         <div class="setting-label">
@@ -109,10 +109,43 @@
         <a-button type="primary" @click="saveFeishu">保存设置</a-button>
         <a-button :loading="testing" @click="sendTest">发送测试消息</a-button>
       </div>
+
+      <a-divider />
+
+      <!-- 闭环与推送策略 -->
+      <a-form :model="policy" layout="vertical" class="policy-form">
+        <a-form-item label="物品有效期（天）：超期自动下架">
+          <a-input-number v-model="policy.expireDays" :min="1" :max="365" />
+        </a-form-item>
+        <a-form-item label="匹配阈值（30-100）：越高越准、越少打扰">
+          <a-input-number v-model="policy.matchThreshold" :min="30" :max="100" />
+        </a-form-item>
+        <a-form-item label="合并推送间隔（分钟）：多条提醒合成一张卡片">
+          <a-input-number v-model="policy.digestIntervalMin" :min="5" :max="1440" />
+        </a-form-item>
+        <a-form-item label="免打扰时段（HH:mm）">
+          <a-space>
+            <a-input v-model="policy.dndStart" placeholder="22:00" style="width: 96px" />
+            <span>至</span>
+            <a-input v-model="policy.dndEnd" placeholder="08:00" style="width: 96px" />
+          </a-space>
+        </a-form-item>
+        <a-form-item label="合并卡片推送">
+          <a-switch v-model="policy.digest" />
+        </a-form-item>
+        <a-form-item label="全量广播（新帖 / 新回复 / 资讯 / 封禁）：默认关闭，避免打扰">
+          <a-switch v-model="policy.broadcast" />
+        </a-form-item>
+        <a-button type="primary" @click="savePolicy">保存闭环与推送策略</a-button>
+      </a-form>
     </a-card>
 
     <!-- 账号操作 -->
     <a-card :bordered="false" class="setting-card">
+      <a-button long class="account-btn" @click="router.push('/messages')">
+        <template #icon><IconNotification /></template>
+        消息中心{{ notifyStore.unread ? `（${notifyStore.unread} 条未读）` : '' }}
+      </a-button>
       <a-button
         v-if="userStore.isAdmin"
         long
@@ -140,9 +173,11 @@ import {
   IconBgColors
 } from '@arco-design/web-vue/es/icon'
 import { useUserStore } from '@/stores/user'
+import { useNotifyStore } from '@/stores/notify'
 import { useBackgroundStore } from '@/stores/background'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
+import { http } from '@/api/http'
 import {
   loadFeishuSetting,
   saveFeishuSetting,
@@ -152,6 +187,7 @@ import {
 
 const router = useRouter()
 const userStore = useUserStore()
+const notifyStore = useNotifyStore()
 const backgroundStore = useBackgroundStore()
 const { logout } = useAuth()
 const toast = useToast()
@@ -177,12 +213,39 @@ const replyCount = computed(() => userStore.myStats.replyCount)
 const feishu = reactive<FeishuSetting>({ enabled: false, webhookUrl: '' })
 const testing = ref(false)
 
+/* 闭环与推送策略（仅管理员） */
+const policy = reactive({
+  expireDays: 30,
+  matchThreshold: 65,
+  digest: true,
+  digestIntervalMin: 60,
+  dndStart: '22:00',
+  dndEnd: '08:00',
+  broadcast: false
+})
+
 onMounted(async () => {
   void userStore.fetchMyStats()
+  void notifyStore.refreshUnread()
   if (userStore.isAdmin) {
     Object.assign(feishu, await loadFeishuSetting())
+    try {
+      const settings = await http.get<typeof policy>('/policy/settings')
+      Object.assign(policy, settings)
+    } catch {
+      // 读取失败用默认值
+    }
   }
 })
+
+async function savePolicy(): Promise<void> {
+  try {
+    await http.put('/policy/settings', { ...policy })
+    toast.success('闭环与推送策略已保存')
+  } catch {
+    // 错误已由 http 统一提示
+  }
+}
 
 async function saveFeishu(): Promise<void> {
   if (await saveFeishuSetting({ ...feishu })) {

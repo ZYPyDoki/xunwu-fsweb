@@ -1,14 +1,10 @@
 <!--
   src/views/detail/ItemDetail.vue
-  职责：失物 / 招领物品详情 —— 返回页头、图片或分类 emoji 封面、状态大标签、
-        分类/地点/时间/发布者信息、描述、脱敏联系方式；底部固定操作栏：
-        发布者可「标记为已找回」；访客对招领信息可「认领」（轻量特征验证）或「联系TA」，
-        对寻物启事可「我捡到了」（引导联系失主）。认领需登录。
-  依赖 store：useItemStore（fetchDetail / setStatus）、useUserStore（登录态 / userById）
-  依赖组件：Arco a-page-header / a-tag / a-spin / a-empty / a-button / a-modal /
-            a-form / a-form-item / a-input / a-image；图标 es/icon
-  依赖工具：@/utils/item（分类映射 / 状态文案 / 脱敏）、@/utils/news（formatFullTime）、
-            @/composables/useToast、@/composables/useConfirm
+  职责：失物 / 招领物品详情 —— 封面（懒加载）、状态与有效期、敏感物品提示、
+        分类/地点/时间/描述、自动匹配结果、认领闭环（申请 → 核验 → 归还归档）。
+        敏感物品对访客隐藏关键特征 / 图片 / 联系方式，仅发布者与管理员可见隐藏特征。
+  依赖 store：useItemStore、useClaimStore、useUserStore
+  依赖工具：@/utils/item（状态 / 有效期 / 认领状态文案）、@/utils/news（formatFullTime）
   注册：在 src/router/index.ts 注册 { path: '/item/:id', name: 'item-detail' }。
 -->
 <template>
@@ -21,7 +17,7 @@
           </template>
         </a-page-header>
 
-        <!-- 封面区：有图展示图，无图用分类 emoji 渐变占位 -->
+        <!-- 封面区：有图展示图（懒加载），无图用分类 emoji 渐变占位 -->
         <div class="detail-cover" :style="{ background: coverGradient }">
           <img
             v-if="item.image"
@@ -29,17 +25,27 @@
             class="cover-image"
             alt="物品图片"
             loading="lazy"
+            decoding="async"
           />
-          <span v-else class="cover-emoji">{{ coverEmoji }}</span>
+          <template v-else>
+            <span class="cover-emoji">{{ coverEmoji }}</span>
+            <span v-if="item.sensitive" class="cover-hint">敏感物品 · 图片仅核验通过后可见</span>
+          </template>
         </div>
 
         <div class="detail-body">
           <div class="status-row">
             <a-tag :color="status.color" size="large">{{ status.text }}</a-tag>
             <a-tag v-if="item.pinned" color="red" size="small">置顶</a-tag>
+            <a-tag v-if="item.sensitive" color="orangered" size="small">敏感物品</a-tag>
+            <a-tag v-if="expireHint" color="gold" size="small">{{ expireHint }}</a-tag>
           </div>
 
           <h1 class="detail-title">{{ item.title }}</h1>
+
+          <a-alert v-if="item.sensitive" type="warning" class="sensitive-alert">
+            关键特征已隐藏。申请认领需回答隐藏特征，由发布者核验通过后才可见图片与联系方式，防止冒领。
+          </a-alert>
 
           <div class="info-grid">
             <div class="info-item">
@@ -60,20 +66,97 @@
             <p>{{ item.description || '（暂无补充描述）' }}</p>
           </a-typography>
 
+          <div v-if="canManage && item.secret" class="secret-box">
+            <span class="secret-label">隐藏特征（仅你与管理员可见，用于核验）</span>
+            <span class="secret-value">{{ item.secret }}</span>
+          </div>
+
           <div class="detail-meta">
             <span>发布者：{{ publisherName }}</span>
             <span>{{ timeAgo }}发布</span>
-            <span>
+            <span v-if="item.contact">
               联系方式：
               <a class="contact-link" @click="openContact">{{ maskedContact }}</a>
             </span>
           </div>
         </div>
+
+        <!-- 自动匹配结果 -->
+        <section v-if="matches.length" class="panel">
+          <h2 class="panel-title">可能匹配（{{ matches.length }}）</h2>
+          <div
+            v-for="entry in matches"
+            :key="entry.matchId"
+            class="match-row"
+            @click="goItem(entry.item.id)"
+          >
+            <div class="match-main">
+              <span class="match-title">{{ entry.item.title }}</span>
+              <span class="match-meta">
+                {{ entry.item.type === 'lost' ? '寻物启事' : '招领信息' }} ·
+                {{ entry.item.location }} · 匹配度 {{ entry.score }}%
+              </span>
+              <span class="match-reasons">{{ entry.reasons.join(' · ') }}</span>
+            </div>
+            <IconRight class="match-arrow" />
+          </div>
+        </section>
+
+        <!-- 我的认领申请（申请人视角） -->
+        <section v-if="myClaim" class="panel">
+          <h2 class="panel-title">我的认领申请</h2>
+          <div class="claim-row">
+            <a-tag :color="claimStatusMeta(myClaim.status).color">
+              {{ claimStatusMeta(myClaim.status).text }}
+            </a-tag>
+            <span class="claim-text">{{ myClaim.evidence }}</span>
+            <a-button
+              v-if="myClaim.status === 'pending'"
+              size="small"
+              @click="onCancelClaim"
+            >
+              撤回
+            </a-button>
+          </div>
+          <p v-if="myClaim.reviewNote" class="claim-note">核验备注：{{ myClaim.reviewNote }}</p>
+        </section>
+
+        <!-- 认领申请列表（发布者 / 管理员核验） -->
+        <section v-if="canManage && claims.length" class="panel">
+          <h2 class="panel-title">认领申请（{{ claims.length }}）</h2>
+          <div v-for="claim in claims" :key="claim.id" class="claim-item">
+            <div class="claim-head">
+              <span class="claim-user">{{ claim.claimantName || '用户' }}</span>
+              <a-tag :color="claimStatusMeta(claim.status).color" size="small">
+                {{ claimStatusMeta(claim.status).text }}
+              </a-tag>
+              <span class="claim-time">{{ formatTimeAgo(claim.createdAt) }}</span>
+            </div>
+            <p class="claim-text">特征描述：{{ claim.evidence }}</p>
+            <p v-if="claim.secretAnswer" class="claim-text claim-secret">
+              隐藏特征回答：{{ claim.secretAnswer }}
+            </p>
+            <p v-if="claim.reviewNote" class="claim-note">备注：{{ claim.reviewNote }}</p>
+            <div v-if="claim.status === 'pending'" class="claim-actions">
+              <a-button type="primary" size="small" @click="onReview(claim.id, 'approve')">
+                通过核验
+              </a-button>
+              <a-button status="danger" size="small" @click="onReview(claim.id, 'reject')">
+                拒绝
+              </a-button>
+            </div>
+            <div v-else-if="claim.status === 'approved'" class="claim-actions">
+              <a-button type="primary" size="small" @click="onReturn(claim.id)">
+                确认归还并归档
+              </a-button>
+            </div>
+          </div>
+        </section>
       </article>
 
       <a-empty
         v-else-if="!loading"
-        description="物品不存在或已被删除"
+        description="物品不存在、已下架或已归档"
         class="detail-empty"
       >
         <a-button type="primary" @click="goBack">返回首页</a-button>
@@ -82,77 +165,77 @@
 
     <!-- 底部固定操作栏（移动端避开全局底部导航） -->
     <div v-if="item" class="action-bar" :class="{ 'with-tabbar': isMobile }">
-      <template v-if="isPublisher">
-        <a-button
-          long
-          :disabled="isResolved"
-          :status="isResolved ? undefined : 'warning'"
-          @click="onMarkResolved"
-        >
-          {{ isResolved ? '已找回' : '标记为已找回' }}
+      <template v-if="canManage">
+        <a-button v-if="item.status === 'active'" long status="warning" @click="onOffline">
+          下架
         </a-button>
-      </template>
-
-      <template v-else-if="item.type === 'found'">
+        <a-button v-else-if="item.status === 'offline'" long type="primary" @click="onRelist">
+          重新上架
+        </a-button>
         <a-button
-          v-if="canFeishuChat"
+          v-else-if="item.status === 'resolved' && approvedClaim"
+          long
           type="primary"
-          long
-          @click="openFeishuChat"
+          @click="onReturn(approvedClaim.id)"
         >
-          飞书联系 TA
+          确认归还并归档
         </a-button>
-        <a-button
-          :type="canFeishuChat ? 'secondary' : 'primary'"
-          long
-          :disabled="isResolved"
-          @click="onClaim"
-        >
-          {{ isResolved ? '已找回' : '这是你的物品？' }}
-        </a-button>
-        <a-button long class="action-gap" @click="openContact">联系TA</a-button>
+        <a-button v-else long disabled>已归还归档</a-button>
       </template>
 
       <template v-else>
-        <a-button
-          v-if="canFeishuChat"
-          type="primary"
-          long
-          @click="openFeishuChat"
-        >
+        <a-button v-if="canFeishuChat" type="primary" long @click="openFeishuChat">
           飞书联系 TA
         </a-button>
         <a-button
           :type="canFeishuChat ? 'secondary' : 'primary'"
           long
-          :disabled="isResolved"
-          @click="onIFound"
+          :disabled="item.status !== 'active' || !!myClaim"
+          @click="onApply"
         >
-          {{ isResolved ? '已找回' : '我捡到了' }}
+          {{ applyButtonText }}
+        </a-button>
+        <a-button v-if="item.contact" long class="action-gap" @click="openContact">
+          联系TA
         </a-button>
       </template>
     </div>
 
-    <!-- 认领弹窗：轻量所有权验证（占位逻辑） -->
+    <!-- 认领申请弹窗：特征描述 + 敏感物品隐藏特征回答 -->
     <a-modal
       v-model:visible="claimVisible"
-      title="确认认领"
-      ok-text="确认认领"
+      title="申请认领"
+      ok-text="提交申请"
       cancel-text="取消"
       :ok-button-props="{ disabled: submitting }"
-      @ok="confirmClaim"
+      @ok="submitClaim"
     >
       <p class="claim-tip">
-        请描述该物品的特征（如颜色、品牌、贴纸等），通过验证后将标记为「已找回」。
+        请描述该物品的特征（颜色、品牌、贴纸等）。发布者核验通过后才算认领成功，防止冒领。
       </p>
       <a-form ref="claimFormRef" :model="claimForm" :rules="claimRules" layout="vertical">
-        <a-form-item field="feature" label="物品特征" required>
-          <a-input
-            v-model="claimForm.feature"
-            placeholder="如：杯身上有一张熊猫贴纸"
-            :max-length="100"
-            allow-clear
+        <a-form-item field="evidence" label="物品特征" required>
+          <a-textarea
+            v-model="claimForm.evidence"
+            placeholder="如：杯身上有一张熊猫贴纸，杯底有划痕"
+            :max-length="300"
+            show-word-limit
+            :auto-size="{ minRows: 3, maxRows: 5 }"
           />
+        </a-form-item>
+        <a-form-item
+          v-if="item?.sensitive"
+          field="secretAnswer"
+          label="隐藏特征"
+          required
+        >
+          <a-textarea
+            v-model="claimForm.secretAnswer"
+            placeholder="请填写只有物主知道的信息，如证件尾号、钱包内物品"
+            :max-length="200"
+            :auto-size="{ minRows: 2, maxRows: 4 }"
+          />
+          <template #extra>仅发布者与管理员可见，用于核验</template>
         </a-form-item>
       </a-form>
     </a-modal>
@@ -172,31 +255,40 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useBreakpoints } from '@vueuse/core'
 import type { FormInstance } from '@arco-design/web-vue'
+import { IconRight } from '@arco-design/web-vue/es/icon'
 import { useItemStore } from '@/stores/item'
+import { useClaimStore } from '@/stores/claim'
 import { useUserStore } from '@/stores/user'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { http } from '@/api/http'
 import {
   ITEM_CATEGORY_EMOJI,
   ITEM_CATEGORY_GRADIENT,
   itemTypeText,
   itemStatusMeta,
+  claimStatusMeta,
+  expireText,
   maskContact,
   formatTimeAgo
 } from '@/utils/item'
 import { formatFullTime } from '@/utils/news'
 import { isFeishuContainer } from '@/utils/feishu-auth'
-import type { LostItem } from '@/types'
+import type { Claim, LostItem, MatchCandidate } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
 const itemStore = useItemStore()
+const claimStore = useClaimStore()
 const userStore = useUserStore()
 const toast = useToast()
 const { warningConfirm } = useConfirm()
 
 const loading = ref(false)
 const item = ref<LostItem | null>(null)
+const matches = ref<MatchCandidate[]>([])
+const claims = ref<Claim[]>([])
+const myClaim = ref<Claim | null>(null)
 
 // 断点对齐飞书响应式规范：XS < 600px（避开 DefaultLayout 底部导航）
 const { smaller } = useBreakpoints({ mobile: 600, pad: 1024 })
@@ -209,25 +301,35 @@ const coverEmoji = computed(() =>
 const coverGradient = computed(() =>
   item.value ? ITEM_CATEGORY_GRADIENT[item.value.category] : '#f2f3f5'
 )
-const status = computed(() => (item.value ? itemStatusMeta(item.value) : { text: '', color: 'gray' }))
+const status = computed(() =>
+  item.value ? itemStatusMeta(item.value) : { text: '', color: 'gray' }
+)
+const expireHint = computed(() => (item.value ? expireText(item.value) : ''))
 const itemTimeText = computed(() =>
   item.value ? formatFullTime(new Date(item.value.time).getTime()) : ''
 )
 const timeAgo = computed(() => (item.value ? formatTimeAgo(item.value.createdAt) : ''))
-const maskedContact = computed(() =>
-  item.value ? maskContact(item.value.contact) : ''
-)
-const publisherName = computed(() => {
-  if (!item.value) return ''
-  return item.value.publisherName ?? '未知用户'
-})
+const maskedContact = computed(() => (item.value ? maskContact(item.value.contact) : ''))
+const publisherName = computed(() => item.value?.publisherName ?? '未知用户')
+
 const isPublisher = computed(
   () => item.value !== null && userStore.currentUserId === item.value.publisherId
 )
-const isResolved = computed(() => item.value?.status === 'resolved')
+/** 发布者与管理员可核验认领、查看隐藏特征 */
+const canManage = computed(() => isPublisher.value || userStore.isAdmin)
+const approvedClaim = computed(() => claims.value.find((c) => c.status === 'approved') ?? null)
+
+const applyButtonText = computed(() => {
+  if (!item.value) return '申请认领'
+  if (item.value.status === 'resolved') return '已认领'
+  if (item.value.status === 'archived') return '已归还归档'
+  if (item.value.status === 'offline') return '已下架'
+  if (myClaim.value) return '已提交申请'
+  return item.value.type === 'found' ? '这是我的物品' : '我捡到了'
+})
 
 /* ---------------- 飞书一键私聊（AppLink） ---------------- */
-/** 优先指定的企业内联系人，其次发布者本人；仅端内、且不是自己的物品 */
+/** 优先指定的企业内联系人，其次发布者本人；敏感物品核验通过后才下发 openId */
 const feishuChatOpenId = computed(() => {
   if (!item.value) return ''
   return item.value.contactOpenId || item.value.publisherOpenId || ''
@@ -241,10 +343,38 @@ function openFeishuChat(): void {
   window.location.href = `https://applink.feishu.cn/client/chat/open?openId=${encodeURIComponent(feishuChatOpenId.value)}`
 }
 
+/* ---------------- 数据加载 ---------------- */
+
 async function loadDetail(id: string): Promise<void> {
   loading.value = true
+  matches.value = []
+  claims.value = []
+  myClaim.value = null
   try {
-    item.value = await itemStore.fetchDetail(id)
+    const detail = await itemStore.fetchDetail(id)
+    item.value = detail
+    if (!detail) return
+
+    if (detail.status === 'active' && userStore.isLogin) {
+      try {
+        const result = await http.get<{ matches: MatchCandidate[] }>(
+          `/items/${id}/matches`,
+          undefined,
+          { silent: true }
+        )
+        matches.value = result.matches
+      } catch {
+        matches.value = []
+      }
+    }
+
+    if (canManage.value) {
+      const result = await claimStore.fetchForItem(id)
+      claims.value = result.claims
+    } else if (userStore.isLogin) {
+      const mine = await claimStore.fetchMine()
+      myClaim.value = mine.find((c) => c.itemId === id && c.status !== 'cancelled') ?? null
+    }
   } finally {
     loading.value = false
   }
@@ -262,6 +392,10 @@ function goBack(): void {
   router.push('/home')
 }
 
+function goItem(id: string): void {
+  router.push(`/item/${id}`)
+}
+
 /* ---------------- 登录校验 ---------------- */
 function ensureLogin(): boolean {
   if (userStore.isLogin) return true
@@ -270,37 +404,60 @@ function ensureLogin(): boolean {
   return false
 }
 
-/* ---------------- 发布者：标记为已找回 ---------------- */
-function onMarkResolved(): void {
+/* ---------------- 发布者：下架 / 重新上架 ---------------- */
+
+function onOffline(): void {
   if (!item.value) return
   warningConfirm({
-    title: '标记为已找回',
-    content: `确定将「${item.value.title}」标记为已找回吗？`,
-    okText: '确认标记',
+    title: '下架物品',
+    content: `确定下架「${item.value.title}」吗？下架后他人不可见，可随时重新上架。`,
+    okText: '确认下架',
     onOk: async () => {
-      await itemStore.setStatus(item.value!.id, 'resolved')
+      const ok = await itemStore.setStatus(item.value!.id, 'offline')
+      if (ok) await loadDetail(item.value!.id)
     }
   })
 }
 
-/* ---------------- 认领（招领信息） ---------------- */
+function onRelist(): void {
+  if (!item.value) return
+  warningConfirm({
+    title: '重新上架',
+    content: '重新上架将重置有效期，并撤销进行中的认领申请。',
+    okText: '确认上架',
+    onOk: async () => {
+      const ok = await itemStore.setStatus(item.value!.id, 'active')
+      if (ok) await loadDetail(item.value!.id)
+    }
+  })
+}
+
+/* ---------------- 认领申请 ---------------- */
+
 const claimVisible = ref(false)
 const submitting = ref(false)
 const claimFormRef = ref<FormInstance>()
-const claimForm = reactive({ feature: '' })
+const claimForm = reactive({ evidence: '', secretAnswer: '' })
 const claimRules = {
-  feature: [
-    { required: true, message: '请描述物品特征以完成认领', trigger: 'blur' }
+  evidence: [
+    { required: true, message: '请描述物品特征（至少 4 个字）' },
+    { minLength: 4, message: '特征描述至少 4 个字' }
+  ],
+  secretAnswer: [
+    { required: true, message: '请填写隐藏特征以便核验' },
+    { minLength: 2, message: '隐藏特征至少 2 个字' }
   ]
 }
 
-function onClaim(): void {
-  if (!ensureLogin()) return
-  claimForm.feature = ''
+function onApply(): void {
+  if (!ensureLogin() || !item.value) return
+  if (item.value.status !== 'active') return
+  claimForm.evidence = ''
+  claimForm.secretAnswer = ''
   claimVisible.value = true
 }
 
-async function confirmClaim(): Promise<void> {
+async function submitClaim(): Promise<void> {
   if (!item.value) return
   try {
     await claimFormRef.value?.validate()
@@ -309,19 +466,54 @@ async function confirmClaim(): Promise<void> {
   }
   submitting.value = true
   try {
-    const ok = await itemStore.setStatus(item.value.id, 'resolved')
-    if (!ok) return
+    const created = await claimStore.apply(
+      item.value.id,
+      claimForm.evidence.trim(),
+      claimForm.secretAnswer.trim()
+    )
+    if (!created) return
     claimVisible.value = false
+    await loadDetail(item.value.id)
   } finally {
     submitting.value = false
   }
 }
 
-/* ---------------- 我捡到了（寻物启事） ---------------- */
-function onIFound(): void {
-  if (!ensureLogin()) return
-  toast.info('已记录，请通过联系方式联系失主')
-  openContact()
+async function onCancelClaim(): Promise<void> {
+  if (!myClaim.value || !item.value) return
+  const ok = await claimStore.cancel(myClaim.value.id)
+  if (ok) await loadDetail(item.value.id)
+}
+
+/* ---------------- 核验与归还 ---------------- */
+
+function onReview(claimId: string, action: 'approve' | 'reject'): void {
+  if (!item.value) return
+  warningConfirm({
+    title: action === 'approve' ? '通过核验' : '拒绝申请',
+    content:
+      action === 'approve'
+        ? '通过后物品将锁定为「已认领」，其他申请自动拒绝。请确认特征无误。'
+        : '拒绝后申请人会收到通知，可填写备注说明原因。',
+    okText: action === 'approve' ? '确认通过' : '确认拒绝',
+    onOk: async () => {
+      const ok = await claimStore.review(claimId, action)
+      if (ok) await loadDetail(item.value!.id)
+    }
+  })
+}
+
+function onReturn(claimId: string): void {
+  if (!item.value) return
+  warningConfirm({
+    title: '确认归还并归档',
+    content: '确认物品已交还失主？确认后物品归档，流程结束。',
+    okText: '确认归还',
+    onOk: async () => {
+      const ok = await claimStore.confirmReturn(claimId)
+      if (ok) await loadDetail(item.value!.id)
+    }
+  })
 }
 
 /* ---------------- 联系方式 ---------------- */
@@ -378,8 +570,10 @@ async function copyContact(): Promise<void> {
 .detail-cover {
   position: relative;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   height: 200px;
   border-radius: @card-radius;
   overflow: hidden;
@@ -388,6 +582,12 @@ async function copyContact(): Promise<void> {
 
 .cover-emoji {
   font-size: 72px;
+}
+
+.cover-hint {
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-secondary;
 }
 
 .cover-image {
@@ -408,6 +608,7 @@ async function copyContact(): Promise<void> {
 .status-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -417,6 +618,11 @@ async function copyContact(): Promise<void> {
   line-height: 30px;
   font-weight: 600;
   color: @text-primary;
+}
+
+.sensitive-alert {
+  margin-bottom: 12px;
+  border-radius: 8px;
 }
 
 .info-grid {
@@ -458,6 +664,30 @@ async function copyContact(): Promise<void> {
   white-space: pre-wrap;
 }
 
+/* 隐藏特征（发布者 / 管理员） */
+.secret-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 12px;
+  background: var(--color-fill-1);
+  border-radius: 8px;
+}
+
+.secret-label {
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.secret-value {
+  font-size: 14px;
+  line-height: 22px;
+  color: @text-primary;
+  word-break: break-all;
+}
+
 .detail-meta {
   display: flex;
   flex-wrap: wrap;
@@ -474,6 +704,127 @@ async function copyContact(): Promise<void> {
   &:hover {
     text-decoration: underline;
   }
+}
+
+/* 面板：匹配 / 认领 */
+.panel {
+  margin-top: 16px;
+  padding: 16px 20px;
+  background: @card-bg;
+  border-radius: @card-radius;
+  box-shadow: @shadow-card;
+}
+
+.panel-title {
+  margin: 0 0 12px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: @text-primary;
+}
+
+.match-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--color-border-2);
+  cursor: pointer;
+
+  &:first-of-type {
+    border-top: none;
+  }
+}
+
+.match-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.match-title {
+  font-size: 14px;
+  line-height: 22px;
+  color: @text-primary;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.match-meta,
+.match-reasons {
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.match-arrow {
+  flex-shrink: 0;
+  color: @text-tertiary;
+}
+
+.claim-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.claim-item {
+  padding: 12px 0;
+  border-top: 1px solid var(--color-border-2);
+
+  &:first-of-type {
+    border-top: none;
+    padding-top: 0;
+  }
+}
+
+.claim-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.claim-user {
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: @text-primary;
+}
+
+.claim-time {
+  margin-left: auto;
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.claim-text {
+  margin: 4px 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: @text-secondary;
+  word-break: break-all;
+}
+
+.claim-secret {
+  color: @text-primary;
+}
+
+.claim-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.claim-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* 底部操作栏 */
@@ -549,6 +900,10 @@ async function copyContact(): Promise<void> {
 /* XS：单列信息、16 内容边距、标题 20/30 */
 @media (max-width: 599px) {
   .detail-body {
+    padding: 16px;
+  }
+
+  .panel {
     padding: 16px;
   }
 

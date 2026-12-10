@@ -23,7 +23,9 @@
         <div class="card-meta">{{ item.location }} · {{ timeAgo }}</div>
         <div class="card-status-row">
           <a-tag :color="status.color" size="small">{{ status.text }}</a-tag>
+          <a-tag v-if="item.sensitive" color="orangered" size="small">敏感</a-tag>
           <span class="card-category">{{ item.category }}</span>
+          <span v-if="expire" class="card-expire">{{ expire }}</span>
         </div>
       </div>
 
@@ -32,7 +34,7 @@
         v-if="showFoundBtn"
         type="button"
         class="found-btn"
-        @click.stop="emit('i-found')"
+        @click.stop="emit('i-found', item)"
       >
         我捡到了
       </button>
@@ -47,6 +49,7 @@ import {
   ITEM_CATEGORY_EMOJI,
   ITEM_CATEGORY_GRADIENT,
   itemStatusMeta,
+  expireText,
   formatTimeAgo
 } from '@/utils/item'
 
@@ -54,13 +57,14 @@ const props = defineProps<{ item: LostItem }>()
 
 const emit = defineEmits<{
   (e: 'click'): void
-  (e: 'i-found'): void
+  (e: 'i-found', item: LostItem): void
 }>()
 
 const iconEmoji = computed(() => ITEM_CATEGORY_EMOJI[props.item.category] ?? '📦')
 const iconBg = computed(() => ITEM_CATEGORY_GRADIENT[props.item.category] ?? '#f2f3f5')
 const status = computed(() => itemStatusMeta(props.item))
 const timeAgo = computed(() => formatTimeAgo(props.item.createdAt))
+const expire = computed(() => expireText(props.item))
 
 /** 寻物且进行中：展示「我捡到了」线索按钮 */
 const showFoundBtn = computed(
@@ -148,6 +152,13 @@ const showFoundBtn = computed(
 }
 
 .card-category {
+  font-size: 12px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.card-expire {
+  margin-left: auto;
   font-size: 12px;
   line-height: 20px;
   color: @text-tertiary;

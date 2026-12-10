@@ -1,8 +1,9 @@
 /**
- * 物品（失物 / 招领）：公开检索、详情、发布、编辑、删除、认领、置顶、批量操作。
+ * 物品（失物 / 招领）：公开检索、详情、发布、编辑、删除、置顶、批量操作。
+ * 闭环相关：敏感物品脱敏、超期自动下架、发布后自动匹配、状态流转受认领核验约束。
  */
 import { Router } from 'express'
-import db, { generateId, mapItem, writeLog } from '../db'
+import db, { generateId, writeLog } from '../db'
 import { requireAdmin, requireAuth } from '../auth'
 import {
   currentUser,
@@ -14,8 +15,23 @@ import {
   text,
   zod
 } from '../http'
+import { matchesOf } from '../match'
+import {
+  announceItem,
+  assertStatusTransition,
+  detectSensitive,
+  expireAtFromNow,
+  runExpiry,
+  serializeItem
+} from '../policy'
 
 const router = Router()
+
+/** 每次物品请求前先做一次超期下架，保证列表与详情即时一致 */
+router.use((_req, _res, next) => {
+  runExpiry()
+  next()
+})
 
 router.get('/items', (req, res) => {
   const { page, pageSize, offset } = paging(req, 10, 100)
@@ -33,7 +49,8 @@ router.get('/items', (req, res) => {
 
   const where: string[] = []
   const params: unknown[] = []
-  if (!includeOffline) where.push("i.status <> 'offline'")
+  // 公开列表只展示进行中与已认领物品；已下架 / 已归档仅后台可见
+  if (!includeOffline) where.push("i.status NOT IN ('offline','archived')")
   if (type && type !== 'all') {
     where.push('i.type = ?')
     params.push(type)
@@ -69,7 +86,12 @@ router.get('/items', (req, res) => {
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset) as Record<string, unknown>[]
-  res.json({ items: rows.map(mapItem), total, page, pageSize })
+  res.json({
+    items: rows.map((row) => serializeItem(row, req.user)),
+    total,
+    page,
+    pageSize
+  })
 })
 
 router.get('/items/:id', (req, res) => {
@@ -88,7 +110,42 @@ router.get('/items/:id', (req, res) => {
     res.status(404).json({ message: '物品不存在' })
     return
   }
-  res.json(mapItem(row))
+  const hidden = ['offline', 'archived'].includes(String(row.status))
+  const viewer = req.user
+  if (hidden && viewer?.id !== String(row.publisher_id) && viewer?.role !== 'admin') {
+    res.status(404).json({ message: '物品已下架或已归档' })
+    return
+  }
+  res.json(serializeItem(row, viewer))
+})
+
+/** 该物品的自动匹配结果（双方物品均为公开信息） */
+router.get('/items/:id/matches', requireAuth, (req, res) => {
+  const row = findItem(req.params.id)
+  if (!row) {
+    res.status(404).json({ message: '物品不存在' })
+    return
+  }
+  const list = matchesOf(req.params.id).map((entry) => {
+    const other = db
+      .prepare(
+        `SELECT i.*, u.nickname AS publisher_name,
+                u.feishu_open_id AS publisher_open_id,
+                cu.nickname AS contact_user_name
+         FROM items i
+         LEFT JOIN users u ON u.id = i.publisher_id
+         LEFT JOIN users cu ON cu.feishu_open_id = i.contact_open_id
+         WHERE i.id = ?`
+      )
+      .get(entry.item.id) as Record<string, unknown>
+    return {
+      matchId: entry.matchId,
+      score: entry.score,
+      reasons: entry.reasons,
+      item: serializeItem(other, req.user)
+    }
+  })
+  res.json({ matches: list })
 })
 
 const itemCreateSchema = zod.object({
@@ -100,7 +157,9 @@ const itemCreateSchema = zod.object({
   time: zod.string().min(1, '请选择时间'),
   image: zod.string().max(2048).nullable().optional(),
   contact: zod.string().trim().min(1, '请输入联系方式').max(100),
-  contactOpenId: zod.string().trim().max(64).default('')
+  contactOpenId: zod.string().trim().max(64).default(''),
+  sensitive: zod.boolean().optional(),
+  secret: zod.string().trim().max(200, '隐藏特征不超过 200 字').default('')
 })
 
 /** 企业内联系人必须真实存在（openId 来自 /users/search，防伪造） */
@@ -120,10 +179,20 @@ router.post('/items', requireAuth, (req, res) => {
     return
   }
   const id = generateId('LF')
+  // 证件类强制敏感；其余按关键词判定，发布者可手动标记
+  const sensitive =
+    data.sensitive === true ||
+    detectSensitive(data.category, data.title, data.description ?? '')
+  const secret = data.secret ?? ''
+  if (sensitive && secret.length < 2) {
+    res.status(400).json({ message: '敏感物品请填写隐藏特征，用于认领核验防冒领' })
+    return
+  }
   db.prepare(`
     INSERT INTO items (id, type, title, category, description, location, time, image,
-                       contact, contact_open_id, status, pinned, publisher_id, claimed_by, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, NULL, ?)
+                       contact, contact_open_id, status, pinned, publisher_id, claimed_by, created_at,
+                       sensitive, secret, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, NULL, ?, ?, ?, ?)
   `).run(
     id,
     data.type,
@@ -136,7 +205,10 @@ router.post('/items', requireAuth, (req, res) => {
     data.contact.trim(),
     data.contactOpenId,
     currentUser(req).id,
-    Date.now()
+    Date.now(),
+    sensitive ? 1 : 0,
+    secret,
+    expireAtFromNow()
   )
   const row = db
     .prepare(
@@ -148,7 +220,9 @@ router.post('/items', requireAuth, (req, res) => {
        LEFT JOIN users cu ON cu.feishu_open_id = i.contact_open_id WHERE i.id = ?`
     )
     .get(id) as Record<string, unknown>
-  res.status(201).json(mapItem(row))
+  // 发布后立即匹配并通知命中方（订阅者 + 被匹配到的物品发布者）
+  announceItem(id)
+  res.status(201).json(serializeItem(row, req.user))
 })
 
 const itemUpdateSchema = zod.object({
@@ -160,7 +234,9 @@ const itemUpdateSchema = zod.object({
   time: zod.string().optional(),
   image: zod.string().max(2048).nullable().optional(),
   contact: zod.string().trim().min(1).max(100).optional(),
-  contactOpenId: zod.string().trim().max(64).optional()
+  contactOpenId: zod.string().trim().max(64).optional(),
+  sensitive: zod.boolean().optional(),
+  secret: zod.string().trim().max(200, '隐藏特征不超过 200 字').optional()
 })
 
 router.patch('/items/:id', requireAuth, (req, res) => {
@@ -217,8 +293,26 @@ router.patch('/items/:id', requireAuth, (req, res) => {
     fields.push('contact_open_id = ?')
     params.push(data.contactOpenId)
   }
+  // 敏感标记：证件类不可取消；隐藏特征随标记维护
+  const nextSensitive =
+    data.sensitive !== undefined
+      ? data.sensitive || String(row.category) === '证件'
+      : Number(row.sensitive) === 1
+  if (data.sensitive !== undefined && nextSensitive !== (Number(row.sensitive) === 1)) {
+    fields.push('sensitive = ?')
+    params.push(nextSensitive ? 1 : 0)
+  }
+  if (data.secret !== undefined) {
+    fields.push('secret = ?')
+    params.push(data.secret)
+  }
+  const nextSecret = data.secret !== undefined ? data.secret : String(row.secret ?? '')
+  if (nextSensitive && nextSecret.length < 2) {
+    res.status(400).json({ message: '敏感物品请填写隐藏特征，用于认领核验防冒领' })
+    return
+  }
   if (fields.length === 0) {
-    res.json(mapItem(row))
+    res.json(serializeItem(row, req.user))
     return
   }
   db.prepare(`UPDATE items SET ${fields.join(', ')} WHERE id = ?`).run(...params, req.params.id)
@@ -232,7 +326,12 @@ router.patch('/items/:id', requireAuth, (req, res) => {
        LEFT JOIN users cu ON cu.feishu_open_id = i.contact_open_id WHERE i.id = ?`
     )
     .get(req.params.id) as Record<string, unknown>
-  res.json(mapItem(updated))
+  // 关键信息变了：重新匹配并通知命中方
+  const matchFields = ['type', 'title', 'category', 'description', 'location', 'time']
+  if (matchFields.some((key) => data[key as keyof typeof data] !== undefined)) {
+    announceItem(req.params.id)
+  }
+  res.json(serializeItem(updated, req.user))
 })
 
 router.delete('/items/:id', requireAuth, (req, res) => {
@@ -245,7 +344,14 @@ router.delete('/items/:id', requireAuth, (req, res) => {
     forbidden(res)
     return
   }
-  db.prepare('DELETE FROM items WHERE id = ?').run(req.params.id)
+  db.transaction(() => {
+    db.prepare('DELETE FROM items WHERE id = ?').run(req.params.id)
+    db.prepare('DELETE FROM claims WHERE item_id = ?').run(req.params.id)
+    db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(
+      req.params.id,
+      req.params.id
+    )
+  })()
   if (isAdmin(req)) {
     writeLog({
       operator: currentUser(req),
@@ -280,11 +386,14 @@ router.patch('/items/:id/pin', requireAdmin, (req, res) => {
   res.json({ ok: true, pinned: data.pinned })
 })
 
+/**
+ * 状态流转：只允许「下架」与「重新上架」。
+ * 「已认领」必须走认领核验，「归档」由归还确认自动完成，避免任何人直接把物品标成已找回。
+ */
 router.patch('/items/:id/status', requireAuth, (req, res) => {
   const data = parseBody(
     zod.object({
-      status: zod.enum(['active', 'resolved', 'offline']),
-      claimedBy: zod.string().optional()
+      status: zod.enum(['active', 'offline'])
     }),
     req,
     res
@@ -296,50 +405,79 @@ router.patch('/items/:id/status', requireAuth, (req, res) => {
     return
   }
   const owner = String(row.publisher_id) === currentUser(req).id
-  if (!owner && !isAdmin(req) && data.status !== 'resolved') {
+  if (!owner && !isAdmin(req)) {
     forbidden(res)
     return
   }
-  const claimedBy = data.status === 'resolved' ? currentUser(req).id : null
-  db.prepare('UPDATE items SET status = ?, claimed_by = ? WHERE id = ?').run(
-    data.status,
-    claimedBy,
-    req.params.id
-  )
+  const from = String(row.status) as 'active' | 'resolved' | 'offline' | 'archived'
+  const check = assertStatusTransition(from, data.status)
+  if (!check.ok) {
+    res.status(400).json({ message: check.message })
+    return
+  }
+
+  if (data.status === 'offline') {
+    db.prepare(
+      `UPDATE items SET status = 'offline', offline_reason = 'manual', claimed_by = NULL WHERE id = ?`
+    ).run(req.params.id)
+    db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(
+      req.params.id,
+      req.params.id
+    )
+  } else {
+    // 重新上架：撤销进行中的认领，重置有效期，重新参与匹配
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE items SET status = 'active', offline_reason = '', claimed_by = NULL,
+                expires_at = ? WHERE id = ?`
+      ).run(expireAtFromNow(), req.params.id)
+      db.prepare(
+        `UPDATE claims SET status = 'cancelled', review_note = '物品已重新上架，认领撤销', reviewed_at = ?
+         WHERE item_id = ? AND status IN ('pending','approved')`
+      ).run(Date.now(), req.params.id)
+    })()
+    announceItem(req.params.id)
+  }
+
   if (isAdmin(req)) {
     writeLog({
       operator: currentUser(req),
-      action:
-        data.status === 'resolved'
-          ? 'resolve-item'
-          : data.status === 'offline'
-            ? 'offline-item'
-            : 'update-item',
+      action: data.status === 'offline' ? 'offline-item' : 'update-item',
       targetType: 'item',
       targetId: req.params.id,
       detail:
-        data.status === 'resolved'
-          ? `将「${String(row.title)}」标记为已找回`
-          : data.status === 'offline'
-            ? `下架物品「${String(row.title)}」`
-            : `重新上架物品「${String(row.title)}」`
+        data.status === 'offline'
+          ? `下架物品「${String(row.title)}」`
+          : `重新上架物品「${String(row.title)}」`
     })
   }
-  res.json({ ok: true, status: data.status, claimedBy })
+  res.json({ ok: true, status: data.status, claimedBy: null })
 })
 
 router.post('/items/batch-status', requireAdmin, (req, res) => {
   const data = parseBody(
     zod.object({
       ids: zod.array(zod.string()).min(1, '请选择物品').max(1000),
-      status: zod.enum(['active', 'resolved', 'offline'])
+      status: zod.enum(['active', 'offline'])
     }),
     req,
     res
   )
   if (!data) return
-  const update = db.prepare('UPDATE items SET status = ?, claimed_by = NULL WHERE id = ?')
-  db.transaction(() => data.ids.forEach((id) => update.run(data.status, id)))()
+  const update =
+    data.status === 'offline'
+      ? db.prepare(
+          `UPDATE items SET status = 'offline', offline_reason = 'manual', claimed_by = NULL WHERE id = ?`
+        )
+      : db.prepare(
+          `UPDATE items SET status = 'active', offline_reason = '', claimed_by = NULL, expires_at = ? WHERE id = ?`
+        )
+  db.transaction(() =>
+    data.ids.forEach((id) => {
+      if (data.status === 'offline') update.run(id)
+      else update.run(expireAtFromNow(), id)
+    })
+  )()
   writeLog({
     operator: currentUser(req),
     action: 'batch-offline-item',
@@ -354,7 +492,15 @@ router.post('/items/batch-delete', requireAdmin, (req, res) => {
   const data = parseBody(zod.object({ ids: zod.array(zod.string()).min(1).max(1000) }), req, res)
   if (!data) return
   const remove = db.prepare('DELETE FROM items WHERE id = ?')
-  db.transaction(() => data.ids.forEach((id) => remove.run(id)))()
+  const removeClaims = db.prepare('DELETE FROM claims WHERE item_id = ?')
+  const removeMatches = db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?')
+  db.transaction(() =>
+    data.ids.forEach((id) => {
+      remove.run(id)
+      removeClaims.run(id)
+      removeMatches.run(id, id)
+    })
+  )()
   writeLog({
     operator: currentUser(req),
     action: 'batch-delete-item',

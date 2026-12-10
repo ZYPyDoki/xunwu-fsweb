@@ -5,7 +5,7 @@
  *       供 ItemCard、ItemDetail、home 等复用，组件内不重复定义。
  * 依赖：@/types（ItemCategory / ItemType / LostItem）
  */
-import type { ItemCategory, ItemType, LostItem } from '@/types'
+import type { ClaimStatus, ItemCategory, ItemType, LostItem } from '@/types'
 
 /** 全部分类（发布表单 chip 选择器、后台筛选用） */
 export const ITEM_CATEGORIES: ItemCategory[] = ['证件', '电子', '书籍', '衣物', '钥匙', '其他']
@@ -50,13 +50,63 @@ export interface ItemStatusMeta {
   color: string
 }
 
-/** 状态标签文案与颜色：寻物中（橙）/ 待认领（蓝）/ 已找回（灰）/ 已下架（灰） */
-export function itemStatusMeta(item: Pick<LostItem, 'type' | 'status'>): ItemStatusMeta {
-  if (item.status === 'resolved') return { text: '已找回', color: 'gray' }
-  if (item.status === 'offline') return { text: '已下架', color: 'gray' }
+/** 状态标签文案与颜色：寻物中（橙）/ 待认领（蓝）/ 已认领（绿）/ 已归档（灰）/ 已下架（灰） */
+export function itemStatusMeta(
+  item: Pick<LostItem, 'type' | 'status' | 'offlineReason'>
+): ItemStatusMeta {
+  if (item.status === 'archived') return { text: '已归还归档', color: 'gray' }
+  if (item.status === 'resolved') return { text: '已认领·待归还', color: 'green' }
+  if (item.status === 'offline') {
+    return {
+      text: item.offlineReason === 'expired' ? '超期下架' : '已下架',
+      color: 'gray'
+    }
+  }
   return item.type === 'lost'
     ? { text: '寻物中', color: 'orange' }
     : { text: '待认领', color: 'arcoblue' }
+}
+
+/** 有效期提示：剩 N 天 / 今天到期；已过期或未设超期返回空串 */
+export function expireText(item: Pick<LostItem, 'expiresAt' | 'status'>): string {
+  if (!item.expiresAt || item.status !== 'active') return ''
+  const diff = item.expiresAt - Date.now()
+  if (diff <= 0) return '已到期'
+  const days = Math.ceil(diff / 86_400_000)
+  return days <= 1 ? '今天到期' : `剩 ${days} 天`
+}
+
+/** 认领状态文案与颜色 */
+export function claimStatusMeta(status: ClaimStatus): ItemStatusMeta {
+  switch (status) {
+    case 'pending':
+      return { text: '待核验', color: 'orange' }
+    case 'approved':
+      return { text: '核验通过·待归还', color: 'green' }
+    case 'returned':
+      return { text: '已归还归档', color: 'gray' }
+    case 'rejected':
+      return { text: '未通过', color: 'red' }
+    default:
+      return { text: '已撤回', color: 'gray' }
+  }
+}
+
+/** 敏感词：用于发布页自动勾选「敏感物品」 */
+export const SENSITIVE_WORDS = [
+  '证件', '身份证', '学生证', '校园卡', '银行卡', '驾驶证', '社保卡', '户口本', '护照',
+  '钱包', '现金', '支票', '借条', '合同'
+]
+
+/** 标题或描述命中敏感词时视为敏感物品（证件类强制敏感） */
+export function looksSensitive(
+  category: string,
+  title: string,
+  description: string
+): boolean {
+  if (category === '证件') return true
+  const text = `${title} ${description}`
+  return SENSITIVE_WORDS.some((word) => text.includes(word))
 }
 
 /** 相对时间：刚刚 / X分钟前 / X小时前 / X天前；超过 30 天回退为日期 */

@@ -21,7 +21,11 @@ import type {
   Post,
   Reply,
   OperationLog,
-  OperationTarget
+  OperationTarget,
+  Claim,
+  Match,
+  Subscription,
+  Notification
 } from '../src/types'
 
 const db = new Database(DB_PATH)
@@ -134,6 +138,69 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- 认领申请：申请 → 核验 → 归还归档 的状态机
+CREATE TABLE IF NOT EXISTS claims (
+  id            TEXT PRIMARY KEY,
+  item_id       TEXT NOT NULL,
+  claimant_id   TEXT NOT NULL,
+  evidence      TEXT NOT NULL DEFAULT '',
+  secret_answer TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT 'pending',
+  reviewer_id   TEXT,
+  review_note   TEXT NOT NULL DEFAULT '',
+  created_at    INTEGER NOT NULL,
+  reviewed_at   INTEGER,
+  returned_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_claims_item ON claims(item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_claims_claimant ON claims(claimant_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_pending
+  ON claims(item_id, claimant_id) WHERE status = 'pending';
+
+-- 自动匹配结果：一对物品只存一行（item_id 为较新的一条）
+CREATE TABLE IF NOT EXISTS matches (
+  id         TEXT PRIMARY KEY,
+  item_id    TEXT NOT NULL,
+  target_id  TEXT NOT NULL,
+  score      INTEGER NOT NULL,
+  reasons    TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  UNIQUE(item_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_matches_item ON matches(item_id);
+CREATE INDEX IF NOT EXISTS idx_matches_target ON matches(target_id);
+
+-- 订阅：只有命中订阅的新物品才推送
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  type       TEXT NOT NULL DEFAULT 'all',
+  category   TEXT NOT NULL DEFAULT 'all',
+  keyword    TEXT NOT NULL DEFAULT '',
+  location   TEXT NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions(user_id, created_at DESC);
+
+-- 站内通知：按用户投递，digested 标记是否已进入合并卡片
+CREATE TABLE IF NOT EXISTS notifications (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  type        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  content     TEXT NOT NULL DEFAULT '',
+  item_id     TEXT,
+  read        INTEGER NOT NULL DEFAULT 0,
+  digested    INTEGER NOT NULL DEFAULT 0,
+  dedupe_key  TEXT,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notif_digest ON notifications(digested, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_dedupe
+  ON notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 `)
 
 /* --------------------------- 增量迁移 --------------------------- */
@@ -152,6 +219,32 @@ ensureColumn('users', 'feishu_open_id', 'feishu_open_id TEXT')
 ensureColumn('users', 'feishu_union_id', 'feishu_union_id TEXT')
 ensureColumn('users', 'feishu_tenant_key', 'feishu_tenant_key TEXT')
 ensureColumn('items', 'contact_open_id', "contact_open_id TEXT NOT NULL DEFAULT ''")
+// 闭环服务新增列：敏感标记 / 隐藏特征 / 超期时间 / 下架原因 / 归档时间
+ensureColumn('items', 'sensitive', 'sensitive INTEGER NOT NULL DEFAULT 0')
+ensureColumn('items', 'secret', "secret TEXT NOT NULL DEFAULT ''")
+ensureColumn('items', 'expires_at', 'expires_at INTEGER')
+ensureColumn('items', 'offline_reason', "offline_reason TEXT NOT NULL DEFAULT ''")
+ensureColumn('items', 'archived_at', 'archived_at INTEGER')
+db.exec(
+  'CREATE INDEX IF NOT EXISTS idx_items_expires ON items(status, expires_at)'
+)
+
+/** 历史数据补超期时间：按发布时刻 + 默认 30 天，保证老物品同样会被自动下架 */
+db.prepare(
+  `UPDATE items SET expires_at = created_at + 30 * 86400000
+   WHERE expires_at IS NULL AND status = 'active'`
+).run()
+
+/**
+ * 历史敏感物品补标：证件类与标题 / 描述命中敏感词的物品统一标为敏感，
+ * 公开侧立即隐藏关键特征、图片与联系方式。隐藏特征留空，由发布者后续补充。
+ */
+const SENSITIVE_PATTERN =
+  '%证件%|%身份证%|%学生证%|%校园卡%|%银行卡%|%驾驶证%|%社保卡%|%户口本%|%护照%|%钱包%|%现金%|%支票%|%借条%|%合同%'
+db.prepare(
+  `UPDATE items SET sensitive = 1
+   WHERE sensitive = 0 AND (category = '证件' OR title LIKE ? OR description LIKE ?)`
+).run(SENSITIVE_PATTERN, SENSITIVE_PATTERN)
 db.exec(
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_feishu_open ON users(feishu_open_id) WHERE feishu_open_id IS NOT NULL'
 )
@@ -367,7 +460,82 @@ export function mapItem(row: Row): LostItem & { publisherName?: string } {
     publisherOpenId:
       typeof row.publisher_open_id === 'string' ? row.publisher_open_id : '',
     contactUserName:
-      typeof row.contact_user_name === 'string' ? row.contact_user_name : ''
+      typeof row.contact_user_name === 'string' ? row.contact_user_name : '',
+    sensitive: asNumber(row.sensitive) === 1,
+    secret: String(row.secret ?? ''),
+    expiresAt:
+      row.expires_at === null || row.expires_at === undefined
+        ? null
+        : asNumber(row.expires_at),
+    offlineReason: (String(row.offline_reason ?? '') as LostItem['offlineReason']) || '',
+    archivedAt:
+      row.archived_at === null || row.archived_at === undefined
+        ? null
+        : asNumber(row.archived_at)
+  }
+}
+
+export function mapClaim(row: Row): Claim {
+  return {
+    id: String(row.id),
+    itemId: String(row.item_id),
+    claimantId: String(row.claimant_id),
+    evidence: String(row.evidence ?? ''),
+    secretAnswer: String(row.secret_answer ?? ''),
+    status: (row.status as Claim['status']) ?? 'pending',
+    reviewerId: (row.reviewer_id ?? null) as string | null,
+    reviewNote: String(row.review_note ?? ''),
+    createdAt: asNumber(row.created_at),
+    reviewedAt:
+      row.reviewed_at === null || row.reviewed_at === undefined
+        ? null
+        : asNumber(row.reviewed_at),
+    returnedAt:
+      row.returned_at === null || row.returned_at === undefined
+        ? null
+        : asNumber(row.returned_at),
+    claimantName:
+      typeof row.claimant_name === 'string' ? row.claimant_name : undefined,
+    itemTitle: typeof row.item_title === 'string' ? row.item_title : undefined,
+    itemType: row.item_type as Claim['itemType'],
+    itemStatus: row.item_status as Claim['itemStatus']
+  }
+}
+
+export function mapMatch(row: Row): Match {
+  return {
+    id: String(row.id),
+    itemId: String(row.item_id),
+    targetId: String(row.target_id),
+    score: asNumber(row.score),
+    reasons: parseArray(row.reasons),
+    createdAt: asNumber(row.created_at)
+  }
+}
+
+export function mapSubscription(row: Row): Subscription {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    type: (row.type as Subscription['type']) ?? 'all',
+    category: (row.category as Subscription['category']) ?? 'all',
+    keyword: String(row.keyword ?? ''),
+    location: String(row.location ?? ''),
+    enabled: asNumber(row.enabled) === 1,
+    createdAt: asNumber(row.created_at)
+  }
+}
+
+export function mapNotification(row: Row): Notification {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    type: (row.type as Notification['type']) ?? 'match',
+    title: String(row.title),
+    content: String(row.content ?? ''),
+    itemId: (row.item_id ?? null) as string | null,
+    read: asNumber(row.read) === 1,
+    createdAt: asNumber(row.created_at)
   }
 }
 

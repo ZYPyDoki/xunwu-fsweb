@@ -45,6 +45,24 @@
         </a-menu>
 
         <div class="header-right">
+          <!-- 消息中心：未读角标（只提醒命中匹配与认领进展） -->
+          <a-badge
+            v-if="userStore.isLogin"
+            :count="notifyStore.unread"
+            :max-count="99"
+            dot-class-name="notice-dot"
+          >
+            <a-button
+              type="text"
+              shape="circle"
+              class="theme-btn"
+              title="消息中心"
+              @click="router.push('/messages')"
+            >
+              <IconNotification />
+            </a-button>
+          </a-badge>
+
           <!-- 换一张壁纸 -->
           <a-button
             type="text"
@@ -81,6 +99,10 @@
                 <template #icon><IconUser /></template>
                 个人中心
               </a-doption>
+              <a-doption value="messages">
+                <template #icon><IconNotification /></template>
+                消息中心
+              </a-doption>
               <a-doption v-if="userStore.isAdmin" value="admin">
                 <template #icon><IconDashboard /></template>
                 后台管理
@@ -114,7 +136,15 @@
         :class="{ active: activeMenu === item.key }"
         @click="navigate(item.key)"
       >
-        <component :is="item.icon" class="tabbar-icon" />
+        <a-badge
+          v-if="item.key === 'messages' && notifyStore.unread > 0"
+          :count="notifyStore.unread"
+          :max-count="99"
+          dot-class-name="notice-dot"
+        >
+          <component :is="item.icon" class="tabbar-icon" />
+        </a-badge>
+        <component :is="item.icon" v-else class="tabbar-icon" />
         <span class="tabbar-label">{{ item.label }}</span>
       </button>
     </nav>
@@ -122,7 +152,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useBreakpoints } from '@vueuse/core'
 import {
@@ -134,15 +164,18 @@ import {
   IconImport,
   IconExport,
   IconDashboard,
-  IconBgColors
+  IconBgColors,
+  IconNotification
 } from '@arco-design/web-vue/es/icon'
 import { useUserStore } from '@/stores/user'
+import { useNotifyStore } from '@/stores/notify'
 import { useBackgroundStore } from '@/stores/background'
 import { useAuth } from '@/composables/useAuth'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const notifyStore = useNotifyStore()
 const backgroundStore = useBackgroundStore()
 const { logout } = useAuth()
 
@@ -152,6 +185,7 @@ const isMobile = smaller('mobile')
 
 /** 顶部 / 底部导航当前高亮项 */
 const activeMenu = computed<string>(() => {
+  if (route.path.startsWith('/messages')) return 'messages'
   if (route.path.startsWith('/forum')) return 'forum'
   if (route.path.startsWith('/profile')) return 'profile'
   if (route.path.startsWith('/news')) return 'news'
@@ -198,6 +232,9 @@ function navigate(key: string): void {
   if (key === 'profile') {
     router.push('/profile')
   }
+  if (key === 'messages') {
+    router.push('/messages')
+  }
 }
 
 /** 桌面菜单跳转（事件 key 统一转字符串） */
@@ -210,6 +247,7 @@ const mobileNav = [
   { key: 'home', label: '首页', icon: IconHome },
   { key: 'news', label: '资讯', icon: IconBook },
   { key: 'forum', label: '论坛', icon: IconMessage },
+  { key: 'messages', label: '消息', icon: IconNotification },
   { key: 'profile', label: '我的', icon: IconUser }
 ]
 
@@ -227,9 +265,22 @@ function changeBackdrop(): void {
 function onUserMenuSelect(value: string | number | Record<string, unknown> | undefined): void {
   const key = String(value)
   if (key === 'profile') router.push('/profile')
+  else if (key === 'messages') router.push('/messages')
   else if (key === 'admin') router.push('/admin/dashboard')
   else if (key === 'logout') logout()
 }
+
+// 未读角标：进入页面与切换路由时刷新一次（只读未读数，不产生提醒）
+onMounted(() => {
+  if (userStore.isLogin) void notifyStore.refreshUnread()
+})
+
+watch(
+  () => [route.fullPath, userStore.isLogin] as const,
+  ([, logged]) => {
+    if (logged) void notifyStore.refreshUnread()
+  }
+)
 
 // 登录态变化时刷新导航：登出后若停留在需登录页面，兜底回到首页（守卫统一拦截的补充）
 watch(

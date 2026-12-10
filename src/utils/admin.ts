@@ -27,7 +27,10 @@ export const ACTION_LABELS: Record<string, string> = {
   'delete-news': '删除资讯',
   'pin-post': '置顶帖子',
   'delete-post': '删除帖子',
-  'delete-reply': '删除回复'
+  'delete-reply': '删除回复',
+  'approve-claim': '通过认领核验',
+  'reject-claim': '拒绝认领申请',
+  'return-claim': '确认归还归档'
 }
 
 /** 日志动作标识 → Arco 标签颜色 */
@@ -51,7 +54,10 @@ export const ACTION_COLORS: Record<string, string> = {
   'delete-news': 'red',
   'pin-post': 'orange',
   'delete-post': 'red',
-  'delete-reply': 'red'
+  'delete-reply': 'red',
+  'approve-claim': 'green',
+  'reject-claim': 'red',
+  'return-claim': 'blue'
 }
 
 /** 操作对象类型 → 中文 */
@@ -60,7 +66,8 @@ export const TARGET_LABELS: Record<OperationTarget, string> = {
   news: '资讯',
   post: '帖子',
   reply: '回复',
-  user: '用户'
+  user: '用户',
+  claim: '认领'
 }
 
 /** 物品类型 → 中文 */
@@ -72,15 +79,17 @@ export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
 /** 物品状态 → 中文 */
 export const ITEM_STATUS_LABELS: Record<ItemStatus, string> = {
   active: '进行中',
-  resolved: '已找回',
-  offline: '已下架'
+  resolved: '已认领',
+  offline: '已下架',
+  archived: '已归档'
 }
 
 /** 物品状态 → Arco 标签颜色 */
 export const ITEM_STATUS_COLORS: Record<ItemStatus, string> = {
   active: 'blue',
   resolved: 'green',
-  offline: 'gray'
+  offline: 'gray',
+  archived: 'gray'
 }
 
 /** 分类 → emoji（表格封面/占位） */

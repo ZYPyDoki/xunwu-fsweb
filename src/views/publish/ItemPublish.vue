@@ -61,6 +61,24 @@
         />
       </a-form-item>
 
+      <!-- 3.1 敏感物品：隐藏关键特征，认领时核验防冒领 -->
+      <a-form-item field="sensitive" label="敏感物品">
+        <a-switch v-model="form.sensitive" :disabled="form.category === '证件'" />
+        <template #extra>
+          证件、钱包等敏感物品会隐藏关键特征与图片，认领时由你核验，防止冒领
+        </template>
+      </a-form-item>
+
+      <a-form-item v-if="form.sensitive" field="secret" label="隐藏特征" required>
+        <a-textarea
+          v-model="form.secret"
+          placeholder="只有物主知道的信息，如证件尾号、钱包内物品；仅你与管理员可见"
+          :max-length="200"
+          show-word-limit
+          :auto-size="{ minRows: 2, maxRows: 4 }"
+        />
+      </a-form-item>
+
       <!-- 4. 地点 -->
       <a-form-item field="location" label="地点" required>
         <a-input
@@ -137,6 +155,9 @@
       </a-form-item>
 
       <!-- 提交 -->
+      <p class="expire-hint">
+        发布后 {{ expireDays }} 天未认领将自动下架，可在物品详情页重新上架
+      </p>
       <a-button
         type="primary"
         long
@@ -152,14 +173,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance, FileItem } from '@arco-design/web-vue'
 import { useItemStore } from '@/stores/item'
 import { useUserStore } from '@/stores/user'
 import { http, uploadImage } from '@/api/http'
 import { useToast } from '@/composables/useToast'
-import { ITEM_CATEGORIES } from '@/utils/item'
+import { ITEM_CATEGORIES, looksSensitive } from '@/utils/item'
 import type { ItemCategory, ItemType } from '@/types'
 
 const route = useRoute()
@@ -173,6 +194,8 @@ const submitting = ref(false)
 const uploading = ref(false)
 /** 已上传到服务端的图片 URL */
 const imageData = ref<string | null>(null)
+/** 有效期（天）：来自服务端策略，用于提示 */
+const expireDays = ref(30)
 
 const form = reactive({
   type: 'lost' as ItemType,
@@ -182,7 +205,30 @@ const form = reactive({
   location: '',
   time: '',
   contact: '',
-  contactOpenId: ''
+  contactOpenId: '',
+  sensitive: false,
+  secret: ''
+})
+
+/* ---------------- 敏感物品自动识别 ---------------- */
+// 证件类强制敏感；标题 / 描述命中敏感词时自动打开开关（只开不关，避免误触）
+watch(
+  () => [form.category, form.title, form.description] as const,
+  ([category, title, description]) => {
+    if (looksSensitive(category, title, description)) form.sensitive = true
+  }
+)
+
+/* ---------------- 有效期策略 ---------------- */
+onMounted(async () => {
+  try {
+    const policy = await http.get<{ expireDays: number }>('/policy', undefined, {
+      silent: true
+    })
+    expireDays.value = policy.expireDays
+  } catch {
+    // 读取失败用默认 30 天
+  }
 })
 
 /* ---------------- 企业内联系人搜索 ---------------- */
@@ -248,6 +294,10 @@ const rules = {
   contact: [
     { required: true, message: '请输入联系方式' },
     { validator: validateContact, trigger: 'blur' }
+  ],
+  secret: [
+    { required: true, message: '敏感物品请填写隐藏特征，用于认领核验' },
+    { minLength: 2, message: '隐藏特征至少 2 个字' }
   ]
 }
 
@@ -276,7 +326,8 @@ const canSubmit = computed(() => {
     f.category !== '' &&
     f.location.trim().length > 0 &&
     f.time !== '' &&
-    f.contact.trim().length > 0
+    f.contact.trim().length > 0 &&
+    (!f.sensitive || f.secret.trim().length >= 2)
   )
 })
 
@@ -327,6 +378,8 @@ async function submit(): Promise<void> {
       image: imageData.value,
       contact: form.contact.trim(),
       contactOpenId: form.contactOpenId,
+      sensitive: form.sensitive,
+      secret: form.sensitive ? form.secret.trim() : '',
       publisherId: userStore.currentUserId
     })
     if (!created) return
@@ -440,6 +493,13 @@ function goBack(): void {
 .image-hint {
   font-size: 14px;
   line-height: 22px;
+  color: @text-tertiary;
+}
+
+.expire-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 20px;
   color: @text-tertiary;
 }
 

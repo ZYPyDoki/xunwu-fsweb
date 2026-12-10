@@ -44,11 +44,14 @@ export interface User {
 /** 物品类型：寻物启事 / 招领信息 */
 export type ItemType = 'lost' | 'found'
 
-/** 物品状态：进行中 / 已找回 / 已下架 */
-export type ItemStatus = 'active' | 'resolved' | 'offline'
+/** 物品状态：进行中 / 已认领待归还 / 已归还归档 / 已下架 */
+export type ItemStatus = 'active' | 'resolved' | 'offline' | 'archived'
 
 /** 物品分类 */
 export type ItemCategory = '证件' | '电子' | '书籍' | '衣物' | '钥匙' | '其他'
+
+/** 下架原因：超期自动下架 / 手动下架 */
+export type OfflineReason = '' | 'expired' | 'manual'
 
 export interface LostItem {
   /** 唯一 ID，格式 LF + 时间戳 */
@@ -69,7 +72,7 @@ export interface LostItem {
   image: string | null
   /** 联系方式（手机号或微信号） */
   contact: string
-  /** 进行中 / 已找回 / 已下架 */
+  /** 进行中 / 已认领 / 已归档 / 已下架 */
   status: ItemStatus
   /** 管理员置顶标记 */
   pinned: boolean
@@ -87,6 +90,105 @@ export interface LostItem {
   publisherOpenId?: string
   /** 企业内联系人昵称（接口返回） */
   contactUserName?: string
+  /** 敏感物品（证件、钱包等）：公开侧隐藏关键特征与图片，核验时再确认 */
+  sensitive?: boolean
+  /** 隐藏特征：仅发布者与管理员可见，用于认领核验防冒领 */
+  secret?: string
+  /** 超期自动下架时间戳（ms）；null 表示不设超期 */
+  expiresAt?: number | null
+  /** 下架原因（超期 / 手动） */
+  offlineReason?: OfflineReason
+  /** 归档时间戳（ms） */
+  archivedAt?: number | null
+}
+
+/* ===================== 认领闭环（申请 → 核验 → 归还归档） ===================== */
+
+/** 认领状态：待核验 / 核验通过 / 已拒绝 / 已归还归档 / 已撤销 */
+export type ClaimStatus = 'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled'
+
+export interface Claim {
+  id: string
+  /** 认领的物品 ID */
+  itemId: string
+  /** 申请人用户 ID */
+  claimantId: string
+  /** 申请人描述的物品特征（公开侧不可见，仅发布者/管理员核验） */
+  evidence: string
+  /** 敏感物品的隐藏特征回答（仅发布者/管理员可见） */
+  secretAnswer: string
+  status: ClaimStatus
+  /** 核验人用户 ID */
+  reviewerId: string | null
+  /** 核验备注 */
+  reviewNote: string
+  createdAt: number
+  reviewedAt: number | null
+  /** 归还确认时间戳 */
+  returnedAt: number | null
+  /** 申请人昵称（接口返回） */
+  claimantName?: string
+  /** 物品标题（接口返回） */
+  itemTitle?: string
+  itemType?: ItemType
+  itemStatus?: ItemStatus
+}
+
+/* ===================== 自动匹配 ===================== */
+
+export interface Match {
+  id: string
+  /** 较新的一条物品 */
+  itemId: string
+  /** 被匹配到的另一条物品 */
+  targetId: string
+  /** 匹配度 0-100 */
+  score: number
+  /** 命中原因，如「同分类：电子」「时间相近：相差 1 天」 */
+  reasons: string[]
+  createdAt: number
+}
+
+/** 接口返回的匹配项：附带对方物品的公开摘要 */
+export interface MatchCandidate {
+  matchId: string
+  score: number
+  reasons: string[]
+  item: LostItem
+}
+
+/* ===================== 订阅（只有命中才推送） ===================== */
+
+export interface Subscription {
+  id: string
+  userId: string
+  /** 想收到的物品类型：寻物 / 招领 / 全部 */
+  type: 'all' | ItemType
+  /** 分类，all 为全部 */
+  category: 'all' | ItemCategory
+  /** 关键词（名称/描述命中） */
+  keyword: string
+  /** 地点关键词 */
+  location: string
+  enabled: boolean
+  createdAt: number
+}
+
+/* ===================== 站内通知 ===================== */
+
+/** 通知类型：匹配命中 / 新的认领申请 / 核验结果 / 归还归档 / 超期下架 */
+export type NotificationType = 'match' | 'claim' | 'verify' | 'return' | 'expire'
+
+export interface Notification {
+  id: string
+  userId: string
+  type: NotificationType
+  title: string
+  content: string
+  /** 关联物品 ID（点击跳转） */
+  itemId: string | null
+  read: boolean
+  createdAt: number
 }
 
 /* ===================== 校园资讯 / 公告（newsStore） ===================== */
@@ -220,7 +322,7 @@ export interface PostPage {
 
 /* ===================== 管理后台操作日志（adminStore） ===================== */
 
-export type OperationTarget = 'item' | 'news' | 'post' | 'reply' | 'user'
+export type OperationTarget = 'item' | 'news' | 'post' | 'reply' | 'user' | 'claim'
 
 export interface OperationLog {
   id: string

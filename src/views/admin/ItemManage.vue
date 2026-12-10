@@ -23,7 +23,8 @@
         <a-select v-model="filterStatus" style="width: 120px" @change="resetPage">
           <a-option value="all">全部状态</a-option>
           <a-option value="active">进行中</a-option>
-          <a-option value="resolved">已找回</a-option>
+          <a-option value="resolved">已认领</a-option>
+          <a-option value="archived">已归档</a-option>
           <a-option value="offline">已下架</a-option>
         </a-select>
         <a-input-search
@@ -110,18 +111,17 @@
               <a-button type="text" size="mini">更多</a-button>
               <template #content>
                 <a-doption
-                  v-if="record.status === 'active'"
-                  @click="markResolved(record)"
-                >
-                  标记已找回
-                </a-doption>
-                <a-doption
-                  v-if="record.status !== 'offline'"
+                  v-if="record.status === 'active' || record.status === 'resolved'"
                   @click="offlineItem(record)"
                 >
                   下架
                 </a-doption>
-                <a-doption v-else @click="onlineItem(record)">上架</a-doption>
+                <a-doption
+                  v-else-if="record.status === 'offline'"
+                  @click="onlineItem(record)"
+                >
+                  重新上架
+                </a-doption>
                 <a-doption class="action-danger" @click="deleteItem(record)">
                   删除
                 </a-doption>
@@ -228,9 +228,19 @@ const detailDescriptions = computed<DescData[]>(() => {
     { label: '状态', value: ITEM_STATUS_LABELS[item.status] },
     { label: '地点', value: item.location },
     { label: '事发时间', value: new Date(item.time).toLocaleString('zh-CN') },
+    { label: '有效期至', value: item.expiresAt ? formatFullTime(item.expiresAt) : '未设置' },
     { label: '联系方式', value: item.contact },
     { label: '发布者', value: publisherName(item) },
-    { label: '描述', value: item.description }
+    { label: '描述', value: item.description },
+    ...(item.sensitive
+      ? [{ label: '敏感物品', value: '是（公开侧隐藏关键特征与图片）' }]
+      : []),
+    ...(item.sensitive && item.secret
+      ? [{ label: '隐藏特征', value: item.secret }]
+      : []),
+    ...(item.offlineReason === 'expired'
+      ? [{ label: '下架原因', value: '超期自动下架' }]
+      : [])
   ]
 })
 
@@ -261,20 +271,6 @@ async function togglePinned(item: LostItem): Promise<void> {
   if (await itemStore.setPinned(item.id, next)) {
     await loadItems()
   }
-}
-
-function markResolved(item: LostItem): void {
-  Modal.confirm({
-    title: '确认标记已找回',
-    content: `确定将「${item.title}」标记为已找回吗？`,
-    okText: '确认',
-    cancelText: '取消',
-    onOk: async () => {
-      if (await itemStore.setStatus(item.id, 'resolved')) {
-        await loadItems()
-      }
-    }
-  })
 }
 
 function offlineItem(item: LostItem): void {

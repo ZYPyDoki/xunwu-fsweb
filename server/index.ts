@@ -22,6 +22,9 @@ import forumRoutes from './routes/forum'
 import adminRoutes from './routes/admin'
 import miscRoutes from './routes/misc'
 import feishuRoutes from './routes/feishu'
+import claimsRoutes from './routes/claims'
+import subscriptionsRoutes from './routes/subscriptions'
+import { startJobs } from './jobs'
 
 const app = express()
 app.set('trust proxy', 1)
@@ -92,6 +95,8 @@ app.use('/api', forumRoutes)
 app.use('/api', adminRoutes)
 app.use('/api', miscRoutes)
 app.use('/api', feishuRoutes)
+app.use('/api', claimsRoutes)
+app.use('/api', subscriptionsRoutes)
 
 /* ------------------------------ 静态资源 ------------------------------ */
 
@@ -135,6 +140,7 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
 const server = app.listen(PORT, HOST, () => {
   console.log(`[server] listening on http://${HOST}:${PORT}`)
   console.log(`[server] upload dir: ${UPLOAD_DIR}`)
+  startJobs()
 })
 
 function shutdown(signal: string): void {

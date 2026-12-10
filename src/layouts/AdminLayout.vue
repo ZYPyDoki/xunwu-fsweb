@@ -93,6 +93,7 @@ import {
   IconBook,
   IconMessage,
   IconHistory,
+  IconCheckCircle,
   IconMenuFold,
   IconMenuUnfold
 } from '@arco-design/web-vue/es/icon'
@@ -118,6 +119,7 @@ watch(isMobile, (mobile) => {
 const menus = [
   { path: '/admin/dashboard', title: '工作台', icon: IconDashboard },
   { path: '/admin/items', title: '物品管理', icon: IconStorage },
+  { path: '/admin/claims', title: '认领核验', icon: IconCheckCircle },
   { path: '/admin/users', title: '用户管理', icon: IconUser },
   { path: '/admin/news', title: '资讯管理', icon: IconBook },
   { path: '/admin/forum', title: '论坛管理', icon: IconMessage },

@@ -1,5 +1,5 @@
 /**
- * 飞书通知配置 / 测试、必应每日壁纸列表，以及图片上传。
+ * 飞书通知配置 / 测试、闭环策略配置、必应每日壁纸列表，以及图片上传。
  */
 import path from 'node:path'
 import fs from 'node:fs'
@@ -9,10 +9,66 @@ import multer from 'multer'
 import { z } from 'zod'
 import { UPLOAD_DIR } from '../config'
 import { requireAdmin, requireAuth } from '../auth'
-import { loadFeishuSetting, saveFeishuSetting, sendFeishuCard } from '../notify'
+import { getSetting, setSetting } from '../db'
+import {
+  digestIntervalMinutes,
+  loadFeishuSetting,
+  saveFeishuSetting,
+  sendFeishuCard
+} from '../notify'
+import { matchThreshold } from '../match'
+import { expireDays } from '../policy'
 import { parseBody } from '../http'
 
 const router = Router()
+
+/* ------------------------------ 闭环策略 ------------------------------ */
+
+/** 登录用户可读的策略（发布页提示有效期用） */
+router.get('/policy', requireAuth, (_req, res) => {
+  res.json({ expireDays: expireDays(), matchThreshold: matchThreshold() })
+})
+
+function policySettings() {
+  return {
+    expireDays: expireDays(),
+    matchThreshold: matchThreshold(),
+    digest: getSetting('feishu_digest', '1') === '1',
+    digestIntervalMin: digestIntervalMinutes(),
+    dndStart: getSetting('dnd_start', '22:00'),
+    dndEnd: getSetting('dnd_end', '08:00'),
+    broadcast: getSetting('feishu_broadcast', '0') === '1'
+  }
+}
+
+router.get('/policy/settings', requireAdmin, (_req, res) => {
+  res.json(policySettings())
+})
+
+router.put('/policy/settings', requireAdmin, (req, res) => {
+  const data = parseBody(
+    z.object({
+      expireDays: z.number().int().min(1).max(365),
+      matchThreshold: z.number().int().min(30).max(100),
+      digest: z.boolean(),
+      digestIntervalMin: z.number().int().min(5).max(1440),
+      dndStart: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰开始时间格式为 HH:mm'),
+      dndEnd: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰结束时间格式为 HH:mm'),
+      broadcast: z.boolean()
+    }),
+    req,
+    res
+  )
+  if (!data) return
+  setSetting('item_expire_days', String(data.expireDays))
+  setSetting('match_threshold', String(data.matchThreshold))
+  setSetting('feishu_digest', data.digest ? '1' : '0')
+  setSetting('digest_interval_min', String(data.digestIntervalMin))
+  setSetting('dnd_start', data.dndStart)
+  setSetting('dnd_end', data.dndEnd)
+  setSetting('feishu_broadcast', data.broadcast ? '1' : '0')
+  res.json({ ok: true, settings: policySettings() })
+})
 
 router.get('/feishu/settings', requireAdmin, (_req, res) => {
   res.json(loadFeishuSetting())
