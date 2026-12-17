@@ -260,7 +260,8 @@ async function main() {
     cookie: admin.cookie,
     body: {
       enabled: Boolean(feishu.data?.enabled),
-      webhookUrl: String(feishu.data?.webhookUrl ?? '')
+      chatId: String(feishu.data?.chatId ?? ''),
+      chatName: String(feishu.data?.chatName ?? '')
     }
   })
   check('管理员可保存飞书通知配置', feishuSave.status === 200 && feishuSave.data?.ok === true)

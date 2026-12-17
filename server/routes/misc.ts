@@ -12,9 +12,10 @@ import { requireAdmin, requireAuth } from '../auth'
 import { getSetting, setSetting } from '../db'
 import {
   digestIntervalMinutes,
+  listBotChats,
   loadFeishuSetting,
   saveFeishuSetting,
-  sendFeishuCard
+  sendFeishuCardResult
 } from '../notify'
 import { matchThreshold } from '../match'
 import { expireDays } from '../policy'
@@ -76,32 +77,50 @@ router.get('/feishu/settings', requireAdmin, (_req, res) => {
 
 router.put('/feishu/settings', requireAdmin, (req, res) => {
   const data = parseBody(
-    z.object({ enabled: z.boolean(), webhookUrl: z.string().max(500) }),
+    z.object({
+      enabled: z.boolean(),
+      chatId: z.string().trim().max(100, '群聊 ID 不超过 100 个字符').default(''),
+      chatName: z.string().trim().max(100).default('')
+    }),
     req,
     res
   )
   if (!data) return
-  const webhookUrl = data.webhookUrl.trim()
-  if (data.enabled && !/^https?:\/\//.test(webhookUrl)) {
-    res.status(400).json({ message: 'Webhook 地址需以 http:// 或 https:// 开头' })
+  if (data.enabled && !data.chatId) {
+    res.status(400).json({ message: '请先选择要推送的通知群' })
     return
   }
-  saveFeishuSetting({ enabled: data.enabled, webhookUrl })
-  res.json({ ok: true })
+  if (data.chatId && !data.chatId.startsWith('oc_')) {
+    res.status(400).json({ message: '群聊 ID 需以 oc_ 开头，请从群列表中选择' })
+    return
+  }
+  const chatId = data.chatId ?? ''
+  saveFeishuSetting({
+    enabled: data.enabled,
+    chatId,
+    chatName: data.chatName || chatId
+  })
+  res.json({ ok: true, settings: loadFeishuSetting() })
 })
 
-router.post('/feishu/test', requireAdmin, (_req, res) => {
+/** 应用机器人所在的群列表：供管理员选择通知群 */
+router.get('/feishu/chats', requireAdmin, async (_req, res) => {
+  res.json(await listBotChats())
+})
+
+router.post('/feishu/test', requireAdmin, async (_req, res) => {
   const setting = loadFeishuSetting()
-  if (!setting.enabled || !setting.webhookUrl) {
-    res.status(400).json({ message: '请先启用通知并保存 Webhook 地址' })
+  if (!setting.enabled || !setting.chatId) {
+    res.status(400).json({ message: '请先开启通知并选择通知群' })
     return
   }
-  void sendFeishuCard({
-    title: '✅ 飞书通知测试',
+  const result = await sendFeishuCardResult({
+    title: '✅ 飞书独立机器人测试',
     template: 'green',
-    content: '**校园失物招领系统**\n这是一条测试消息，收到即表示 Webhook 配置成功。'
+    content:
+      '**校园失物招领系统**\n这是一条测试消息，收到即表示应用机器人通知配置成功。'
   })
-  res.json({ ok: true })
+  res.json(result)
 })
 
 /* ------------------------------ 必应每日壁纸 ------------------------------ */
