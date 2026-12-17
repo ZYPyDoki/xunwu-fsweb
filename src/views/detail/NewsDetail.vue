@@ -108,16 +108,14 @@ async function loadDetail(id: string): Promise<void> {
 }
 
 function goBack(): void {
-  if (window.history.length > 1) {
-    router.back()
-  } else {
-    router.push('/home')
-  }
+  // 固定回到资讯首页（校园资讯 Tab），不依赖浏览器历史
+  router.push({ path: '/home', query: { tab: 'news' } })
 }
 
 function goSibling(target: News | null): void {
   if (!target) return
-  router.push(`/news/${target.id}`)
+  // 用 replace 切换，避免上一篇/下一篇在历史记录里堆叠导致返回异常
+  router.replace(`/news/${target.id}`)
 }
 
 // 路由参数变化（上/下一篇）时重新加载
