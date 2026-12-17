@@ -69,7 +69,12 @@ router.post('/claims', requireAuth, (req, res) => {
   const sensitive = Number(row.sensitive) === 1
   const secretAnswer = data.secretAnswer ?? ''
   if (sensitive && secretAnswer.length < 2) {
-    res.status(400).json({ message: '该物品为敏感物品，请填写隐藏特征以便核验' })
+    res.status(400).json({
+      message:
+        String(row.type) === 'lost'
+          ? '该物品为敏感物品，请填写物品上的特殊标记以便发布者核对'
+          : '该物品为敏感物品，请填写隐藏特征以便核验'
+    })
     return
   }
   const pending = db

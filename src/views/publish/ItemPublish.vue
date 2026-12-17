@@ -12,14 +12,9 @@
 -->
 <template>
   <div class="publish-page">
-    <a-page-header
-      :title="form.type === 'lost' ? '发布寻物启事' : '发布招领信息'"
-      @back="goBack"
-    >
+    <a-page-header :title="copy.pageTitle" @back="goBack">
       <template #subtitle>
-        <span class="page-subtitle">
-          {{ form.type === 'lost' ? '描述丢失物品，等待捡到者联系' : '描述拾获物品，等待失主认领' }}
-        </span>
+        <span class="page-subtitle">{{ copy.pageSubtitle }}</span>
       </template>
     </a-page-header>
 
@@ -31,10 +26,10 @@
       class="publish-form"
     >
       <!-- 1. 物品名称 -->
-      <a-form-item field="title" label="物品名称" required>
+      <a-form-item field="title" :label="copy.titleLabel" required>
         <a-input
           v-model="form.title"
-          placeholder="如：蓝色保温杯"
+          :placeholder="copy.titlePlaceholder"
           :max-length="30"
           show-word-limit
           allow-clear
@@ -51,71 +46,72 @@
       </a-form-item>
 
       <!-- 3. 描述 -->
-      <a-form-item field="description" label="描述">
+      <a-form-item field="description" :label="copy.descLabel">
         <a-textarea
           v-model="form.description"
-          placeholder="补充特征，如颜色、品牌、特殊标记"
+          :placeholder="copy.descPlaceholder"
           :max-length="200"
           show-word-limit
           :auto-size="{ minRows: 3, maxRows: 6 }"
         />
+        <template #extra>{{ copy.descExtra }}</template>
       </a-form-item>
 
-      <!-- 3.1 敏感物品：隐藏关键特征，认领时核验防冒领 -->
+      <!-- 3.1 敏感物品：隐藏关键特征，找回 / 认领时核对 -->
       <a-form-item field="sensitive" label="敏感物品">
         <a-switch v-model="form.sensitive" :disabled="form.category === '证件'" />
-        <template #extra>
-          证件、钱包等敏感物品会隐藏关键特征与图片，认领时由你核验，防止冒领
-        </template>
+        <template #extra>{{ copy.sensitiveExtra }}</template>
       </a-form-item>
 
-      <a-form-item v-if="form.sensitive" field="secret" label="隐藏特征" required>
+      <a-form-item v-if="form.sensitive" field="secret" :label="copy.secretLabel" required>
         <a-textarea
           v-model="form.secret"
-          placeholder="只有物主知道的信息，如证件尾号、钱包内物品；仅你与管理员可见"
+          :placeholder="copy.secretPlaceholder"
           :max-length="200"
           show-word-limit
           :auto-size="{ minRows: 2, maxRows: 4 }"
         />
+        <template #extra>{{ copy.secretExtra }}</template>
       </a-form-item>
 
       <!-- 4. 地点 -->
-      <a-form-item field="location" label="地点" required>
+      <a-form-item field="location" :label="copy.locationLabel" required>
         <a-input
           v-model="form.location"
-          placeholder="如：三教201教室"
+          :placeholder="copy.locationPlaceholder"
           :max-length="50"
           allow-clear
         />
       </a-form-item>
 
       <!-- 5. 时间 -->
-      <a-form-item field="time" label="时间" required>
+      <a-form-item field="time" :label="copy.timeLabel" required>
         <a-date-picker
           v-model="form.time"
           class="time-picker"
           show-time
           format="YYYY-MM-DD HH:mm"
           value-format="YYYY-MM-DD HH:mm"
-          placeholder="选择丢失 / 拾获时间"
+          :placeholder="copy.timePlaceholder"
           allow-clear
         />
+        <template v-if="copy.timeExtra" #extra>{{ copy.timeExtra }}</template>
       </a-form-item>
 
       <!-- 6. 联系方式 -->
-      <a-form-item field="contact" label="联系方式" required>
+      <a-form-item field="contact" :label="copy.contactLabel" required>
         <a-input
           v-model="form.contact"
-          placeholder="手机号或微信号"
+          :placeholder="copy.contactPlaceholder"
           allow-clear
         />
       </a-form-item>
 
       <!-- 6.1 企业内联系人（选填）：选中后详情页可一键打开飞书聊天 -->
-      <a-form-item field="contactOpenId" label="企业内联系人">
+      <a-form-item field="contactOpenId" :label="copy.contactOpenLabel">
         <a-select
           v-model="form.contactOpenId"
-          placeholder="搜索姓名 / 学号，选择飞书企业内人员（选填）"
+          :placeholder="copy.contactOpenPlaceholder"
           allow-clear
           allow-search
           :filter-option="false"
@@ -123,11 +119,11 @@
           :loading="contactLoading"
           @search="searchContacts"
         />
-        <template #extra>选择后对方物品页将出现「飞书联系 TA」按钮，无需留电话</template>
+        <template #extra>{{ copy.contactOpenExtra }}</template>
       </a-form-item>
 
       <!-- 7. 图片（选填） -->
-      <a-form-item label="图片">
+      <a-form-item :label="copy.imageLabel">
         <div class="image-field">
           <div v-if="imageData" class="image-preview">
             <img :src="imageData" class="preview-img" alt="物品图片预览" />
@@ -150,14 +146,12 @@
           >
             <a-button>选择图片</a-button>
           </a-upload>
-          <span class="image-hint">支持常见图片格式，不超过 5MB</span>
+          <span class="image-hint">{{ copy.imageHint }}</span>
         </div>
       </a-form-item>
 
       <!-- 提交 -->
-      <p class="expire-hint">
-        发布后 {{ expireDays }} 天未认领将自动下架，可在物品详情页重新上架
-      </p>
+      <p class="expire-hint">{{ copy.expireHint }}</p>
       <a-button
         type="primary"
         long
@@ -166,7 +160,7 @@
         :disabled="!canSubmit"
         @click="submit"
       >
-        发布
+        {{ copy.submitText }}
       </a-button>
     </a-form>
   </div>
@@ -208,6 +202,69 @@ const form = reactive({
   contactOpenId: '',
   sensitive: false,
   secret: ''
+})
+
+/* ---------------- 按发布类型区分的文案（寻物 / 招领） ---------------- */
+const copy = computed(() => {
+  if (form.type === 'lost') {
+    return {
+      pageTitle: '发布寻物启事',
+      pageSubtitle: '说清楚丢了什么、在哪丢的，捡到的人更容易联系你',
+      titleLabel: '丢了什么',
+      titlePlaceholder: '如：蓝色保温杯、校园卡',
+      descLabel: '丢失物品的特征',
+      descPlaceholder:
+        '如：颜色、品牌、挂件或划痕，以及丢失时的情形（上课时还在，下课后发现不见）',
+      descExtra: '写得越具体，捡到的人越能确认是你的东西',
+      sensitiveExtra:
+        '证件、钱包等敏感物品会隐藏关键特征与图片，避免信息泄露；找回时由你核对确认',
+      secretLabel: '物品特殊标记',
+      secretPlaceholder: '如：挂件、贴纸、划痕位置；仅你与管理员可见，找回时核对',
+      secretExtra: '捡到者提交线索时会看到此提示，你据此确认对方确实拿着物品',
+      locationLabel: '丢失地点',
+      locationPlaceholder: '如：三教201教室、图书馆三楼',
+      timeLabel: '丢失时间',
+      timePlaceholder: '大概什么时候发现不见的',
+      timeExtra: '记不清准确时间的话，选个大概时间即可',
+      contactLabel: '你的联系方式',
+      contactPlaceholder: '手机号或微信号，捡到者会通过它联系你',
+      contactOpenLabel: '让捡到者飞书联系你（选填）',
+      contactOpenPlaceholder: '搜索姓名 / 学号，选择飞书企业内人员（选填）',
+      contactOpenExtra: '选择后物品页会出现「飞书联系 TA」按钮，捡到者无需记手机号',
+      imageLabel: '物品图片（选填）',
+      imageHint: '可上传物品照片或相似款式参考图，不超过 5MB',
+      expireHint: `发布后 ${expireDays.value} 天未找回将自动下架，可在物品详情页重新上架`,
+      submitText: '发布寻物启事'
+    }
+  }
+  return {
+    pageTitle: '发布招领信息',
+    pageSubtitle: '描述拾获物品，等待失主认领',
+    titleLabel: '拾到了什么',
+    titlePlaceholder: '如：蓝色保温杯、钥匙串',
+    descLabel: '拾获物品的特征',
+    descPlaceholder: '如：颜色、品牌、特殊标记，以及拾获时的情形',
+    descExtra: '写清特征方便失主核对；敏感物品仅核验通过后可见',
+    sensitiveExtra:
+      '证件、钱包等敏感物品会隐藏关键特征与图片，认领时由你核验，防止冒领',
+    secretLabel: '隐藏特征',
+    secretPlaceholder: '只有物主知道的信息，如证件尾号、钱包内物品；仅你与管理员可见',
+    secretExtra: '认领者必须回答正确才能通过核验，防止冒领',
+    locationLabel: '拾获地点',
+    locationPlaceholder: '如：三教201教室、操场看台',
+    timeLabel: '拾获时间',
+    timePlaceholder: '什么时候捡到的',
+    timeExtra: '',
+    contactLabel: '你的联系方式',
+    contactPlaceholder: '手机号或微信号，失主会通过它联系你',
+    contactOpenLabel: '企业内联系人（选填）',
+    contactOpenPlaceholder: '搜索姓名 / 学号，选择飞书企业内人员（选填）',
+    contactOpenExtra: '选择后失主可在物品页一键飞书联系 TA，无需留电话',
+    imageLabel: '物品图片（选填）',
+    imageHint: '可上传拾获物品照片；敏感物品仅核验通过后可见，不超过 5MB',
+    expireHint: `发布后 ${expireDays.value} 天未认领将自动下架，可在物品详情页重新上架`,
+    submitText: '发布招领信息'
+  }
 })
 
 /* ---------------- 敏感物品自动识别 ---------------- */
@@ -280,26 +337,37 @@ watch(
   { immediate: true }
 )
 
-const rules = {
-  title: [
-    { required: true, message: '请输入物品名称' },
-    { minLength: 2, maxLength: 30, message: '名称需为 2-30 个字' }
-  ],
-  category: [{ required: true, message: '请选择分类' }],
-  location: [
-    { required: true, message: '请输入地点' },
-    { maxLength: 50, message: '地点不超过 50 个字' }
-  ],
-  time: [{ required: true, message: '请选择时间' }],
-  contact: [
-    { required: true, message: '请输入联系方式' },
-    { validator: validateContact, trigger: 'blur' }
-  ],
-  secret: [
-    { required: true, message: '敏感物品请填写隐藏特征，用于认领核验' },
-    { minLength: 2, message: '隐藏特征至少 2 个字' }
-  ]
-}
+const rules = computed(() => {
+  const lost = form.type === 'lost'
+  return {
+    title: [
+      { required: true, message: '请输入物品名称' },
+      { minLength: 2, maxLength: 30, message: '名称需为 2-30 个字' }
+    ],
+    category: [{ required: true, message: '请选择分类' }],
+    location: [
+      { required: true, message: lost ? '请输入丢失地点' : '请输入拾获地点' },
+      { maxLength: 50, message: '地点不超过 50 个字' }
+    ],
+    time: [{ required: true, message: lost ? '请选择丢失时间' : '请选择拾获时间' }],
+    contact: [
+      {
+        required: true,
+        message: lost ? '请输入联系方式，方便捡到者联系你' : '请输入联系方式，方便失主联系你'
+      },
+      { validator: validateContact, trigger: 'blur' }
+    ],
+    secret: [
+      {
+        required: true,
+        message: lost
+          ? '请填写物品特殊标记，找回时核对'
+          : '敏感物品请填写隐藏特征，用于认领核验'
+      },
+      { minLength: 2, message: '至少填写 2 个字' }
+    ]
+  }
+})
 
 /** 联系方式校验：已选企业内联系人时文本仅作展示；否则要求手机号/微信号 */
 function validateContact(

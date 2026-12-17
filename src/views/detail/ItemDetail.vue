@@ -104,7 +104,7 @@
 
         <!-- 我的认领申请（申请人视角） -->
         <section v-if="myClaim" class="panel">
-          <h2 class="panel-title">我的认领申请</h2>
+          <h2 class="panel-title">{{ claimCopy.myPanelTitle }}</h2>
           <div class="claim-row">
             <a-tag :color="claimStatusMeta(myClaim.status).color">
               {{ claimStatusMeta(myClaim.status).text }}
@@ -123,7 +123,7 @@
 
         <!-- 认领申请列表（发布者 / 管理员核验） -->
         <section v-if="canManage && claims.length" class="panel">
-          <h2 class="panel-title">认领申请（{{ claims.length }}）</h2>
+          <h2 class="panel-title">{{ claimCopy.claimsTitle }}（{{ claims.length }}）</h2>
           <div v-for="claim in claims" :key="claim.id" class="claim-item">
             <div class="claim-head">
               <span class="claim-user">{{ claim.claimantName || '用户' }}</span>
@@ -134,7 +134,7 @@
             </div>
             <p class="claim-text">特征描述：{{ claim.evidence }}</p>
             <p v-if="claim.secretAnswer" class="claim-text claim-secret">
-              隐藏特征回答：{{ claim.secretAnswer }}
+              {{ claimCopy.secretAnswerLabel }}：{{ claim.secretAnswer }}
             </p>
             <p v-if="claim.reviewNote" class="claim-note">备注：{{ claim.reviewNote }}</p>
             <div v-if="claim.status === 'pending'" class="claim-actions">
@@ -204,20 +204,18 @@
     <!-- 认领申请弹窗：特征描述 + 敏感物品隐藏特征回答 -->
     <a-modal
       v-model:visible="claimVisible"
-      title="申请认领"
-      ok-text="提交申请"
+      :title="claimCopy.modalTitle"
+      :ok-text="claimCopy.okText"
       cancel-text="取消"
       :ok-button-props="{ disabled: submitting }"
       @ok="submitClaim"
     >
-      <p class="claim-tip">
-        请描述该物品的特征（颜色、品牌、贴纸等）。发布者核验通过后才算认领成功，防止冒领。
-      </p>
+      <p class="claim-tip">{{ claimCopy.tip }}</p>
       <a-form ref="claimFormRef" :model="claimForm" :rules="claimRules" layout="vertical">
-        <a-form-item field="evidence" label="物品特征" required>
+        <a-form-item field="evidence" :label="claimCopy.evidenceLabel" required>
           <a-textarea
             v-model="claimForm.evidence"
-            placeholder="如：杯身上有一张熊猫贴纸，杯底有划痕"
+            :placeholder="claimCopy.evidencePlaceholder"
             :max-length="300"
             show-word-limit
             :auto-size="{ minRows: 3, maxRows: 5 }"
@@ -226,16 +224,16 @@
         <a-form-item
           v-if="item?.sensitive"
           field="secretAnswer"
-          label="隐藏特征"
+          :label="claimCopy.secretLabel"
           required
         >
           <a-textarea
             v-model="claimForm.secretAnswer"
-            placeholder="请填写只有物主知道的信息，如证件尾号、钱包内物品"
+            :placeholder="claimCopy.secretPlaceholder"
             :max-length="200"
             :auto-size="{ minRows: 2, maxRows: 4 }"
           />
-          <template #extra>仅发布者与管理员可见，用于核验</template>
+          <template #extra>{{ claimCopy.secretExtra }}</template>
         </a-form-item>
       </a-form>
     </a-modal>
@@ -295,6 +293,39 @@ const { smaller } = useBreakpoints({ mobile: 600, pad: 1024 })
 const isMobile = smaller('mobile')
 
 const typeText = computed(() => (item.value ? itemTypeText(item.value.type) : '物品详情'))
+const isLostItem = computed(() => item.value?.type === 'lost')
+
+/** 寻物启事（捡到者提交线索）与招领信息（失主申请认领）的文案区分 */
+const claimCopy = computed(() => {
+  if (isLostItem.value) {
+    return {
+      modalTitle: '我捡到了',
+      okText: '提交线索',
+      tip: '请描述你捡到物品的特征，发布者核对后会与你联系确认归还。',
+      evidenceLabel: '物品特征',
+      evidencePlaceholder: '如：物品外观、特殊标记、捡到时的情形',
+      secretLabel: '物品上的特殊标记',
+      secretPlaceholder: '如：挂件、贴纸、划痕位置（物品上能看到的细节）',
+      secretExtra: '发布者据此确认你确实拿着这件物品',
+      claimsTitle: '捡到线索',
+      secretAnswerLabel: '特殊标记回答',
+      myPanelTitle: '我的线索'
+    }
+  }
+  return {
+    modalTitle: '申请认领',
+    okText: '提交申请',
+    tip: '请描述该物品的特征（颜色、品牌、贴纸等）。发布者核验通过后才算认领成功，防止冒领。',
+    evidenceLabel: '物品特征',
+    evidencePlaceholder: '如：杯身上有一张熊猫贴纸，杯底有划痕',
+    secretLabel: '隐藏特征',
+    secretPlaceholder: '请填写只有物主知道的信息，如证件尾号、钱包内物品',
+    secretExtra: '仅发布者与管理员可见，用于核验',
+    claimsTitle: '认领申请',
+    secretAnswerLabel: '隐藏特征回答',
+    myPanelTitle: '我的认领申请'
+  }
+})
 const coverEmoji = computed(() =>
   item.value ? ITEM_CATEGORY_EMOJI[item.value.category] ?? '📦' : '📦'
 )
@@ -438,16 +469,19 @@ const claimVisible = ref(false)
 const submitting = ref(false)
 const claimFormRef = ref<FormInstance>()
 const claimForm = reactive({ evidence: '', secretAnswer: '' })
-const claimRules = {
+const claimRules = computed(() => ({
   evidence: [
     { required: true, message: '请描述物品特征（至少 4 个字）' },
     { minLength: 4, message: '特征描述至少 4 个字' }
   ],
   secretAnswer: [
-    { required: true, message: '请填写隐藏特征以便核验' },
-    { minLength: 2, message: '隐藏特征至少 2 个字' }
+    {
+      required: true,
+      message: isLostItem.value ? '请填写物品上的特殊标记' : '请填写隐藏特征以便核验'
+    },
+    { minLength: 2, message: '至少填写 2 个字' }
   ]
-}
+}))
 
 function onApply(): void {
   if (!ensureLogin() || !item.value) return
@@ -493,8 +527,8 @@ function onReview(claimId: string, action: 'approve' | 'reject'): void {
     title: action === 'approve' ? '通过核验' : '拒绝申请',
     content:
       action === 'approve'
-        ? '通过后物品将锁定为「已认领」，其他申请自动拒绝。请确认特征无误。'
-        : '拒绝后申请人会收到通知，可填写备注说明原因。',
+        ? `通过后物品将锁定为「${isLostItem.value ? '已找回' : '已认领'}」，其他申请自动拒绝。请确认特征无误。`
+        : '拒绝后对方会收到通知，可填写备注说明原因。',
     okText: action === 'approve' ? '确认通过' : '确认拒绝',
     onOk: async () => {
       const ok = await claimStore.review(claimId, action)

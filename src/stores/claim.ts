@@ -40,7 +40,7 @@ export const useClaimStore = defineStore('claim', {
           evidence,
           secretAnswer
         })
-        Message.success('申请已提交，等待发布者核验')
+        Message.success('已提交，等待发布者确认')
         return claim
       } catch {
         return null

@@ -101,7 +101,7 @@ export const useItemStore = defineStore('item', {
       try {
         const created = await http.post<LostItem>('/items', payload)
         this.items.unshift(created)
-        Message.success('发布成功')
+        Message.success(payload.type === 'lost' ? '寻物启事已发布' : '招领信息已发布')
         return created
       } catch {
         return null
