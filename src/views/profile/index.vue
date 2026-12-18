@@ -80,18 +80,39 @@
       </div>
     </a-card>
 
-    <!-- 飞书独立机器人通知设置（仅管理员可配置） -->
+    <!-- 个人飞书私聊提醒开关（所有用户） -->
+    <a-card :bordered="false" class="setting-card" title="飞书私聊提醒">
+      <div class="setting-row">
+        <div class="setting-label">
+          <IconNotification class="setting-icon" />
+          <div>
+            <div class="setting-title">接收飞书私聊提醒</div>
+            <div class="setting-desc">
+              匹配命中、认领申请、核验结果、归还归档与超期下架会通过应用机器人私聊发给你本人，
+              不会发到群里；关闭后仍可在消息中心查看
+            </div>
+          </div>
+        </div>
+        <a-switch
+          :model-value="user?.notifyFeishu !== false"
+          :loading="notifySaving"
+          @change="onToggleNotify"
+        />
+      </div>
+    </a-card>
+
+    <!-- 飞书机器人全局设置（仅管理员） -->
     <a-card
       v-if="userStore.isAdmin"
       :bordered="false"
       class="setting-card"
-      title="飞书机器人通知"
+      title="飞书机器人通知（管理员）"
     >
       <a-alert type="info" class="feishu-alert">
-        使用应用机器人推送：在飞书开发者后台为应用开启「机器人」能力，申请
-        「以应用的身份发消息（im:message:send_as_bot）」和「获取群组信息（im:chat:readonly）」
-        权限并发布版本；把机器人拉进目标群后在此选择通知群。命中匹配 / 认领进展 /
-        超期下架的提醒会合并成一张卡片发到该群，免打扰时段不推；默认不做全量提醒。
+        使用应用机器人私聊推送：在飞书开发者后台为应用开启「机器人」能力，申请
+        「以应用的身份发消息（im:message:send_as_bot）」权限并发布版本，确保应用可用范围
+        覆盖全体师生。命中匹配 / 认领进展 / 超期下架等个人事件会按用户合并成一张卡片，
+        只私聊发给当事人本人；免打扰时段不推，用户可在上方自行关闭。
       </a-alert>
       <a-alert v-if="!feishu.appReady" type="warning" class="feishu-alert">
         服务端未配置 FEISHU_APP_ID / FEISHU_APP_SECRET，独立机器人通知暂不可用。
@@ -99,29 +120,13 @@
       <div class="setting-row feishu-enable-row">
         <div class="setting-label">
           <IconNotification class="setting-icon" />
-          <div class="setting-title">开启机器人通知</div>
+          <div class="setting-title">开启飞书私聊通知</div>
         </div>
         <a-switch v-model="feishu.enabled" />
       </div>
-      <div class="chat-select-row">
-        <a-select
-          v-model="feishu.chatId"
-          class="chat-select"
-          placeholder="选择应用机器人所在的群，或输入 oc_ 开头的群聊 ID"
-          allow-clear
-          allow-search
-          allow-create
-          :filter-option="false"
-          :options="chatOptions"
-          :loading="chatsLoading"
-          @change="onChatChange"
-        />
-        <a-button :loading="chatsLoading" @click="refreshChats">刷新群列表</a-button>
-      </div>
-      <p v-if="chatHint" class="chat-hint">{{ chatHint }}</p>
       <div class="feishu-actions">
         <a-button type="primary" @click="saveFeishu">保存设置</a-button>
-        <a-button :loading="testing" @click="sendTest">发送测试消息</a-button>
+        <a-button :loading="testing" @click="sendTest">给我发测试消息</a-button>
       </div>
 
       <a-divider />
@@ -134,7 +139,7 @@
         <a-form-item label="匹配阈值（30-100）：越高越准、越少打扰">
           <a-input-number v-model="policy.matchThreshold" :min="30" :max="100" />
         </a-form-item>
-        <a-form-item label="合并推送间隔（分钟）：多条提醒合成一张卡片">
+        <a-form-item label="合并推送间隔（分钟）：同一用户多条提醒合成一张卡片">
           <a-input-number v-model="policy.digestIntervalMin" :min="5" :max="1440" />
         </a-form-item>
         <a-form-item label="免打扰时段（HH:mm）">
@@ -146,9 +151,6 @@
         </a-form-item>
         <a-form-item label="合并卡片推送">
           <a-switch v-model="policy.digest" />
-        </a-form-item>
-        <a-form-item label="全量广播（新帖 / 新回复 / 资讯 / 封禁）：默认关闭，避免打扰">
-          <a-switch v-model="policy.broadcast" />
         </a-form-item>
         <a-button type="primary" @click="savePolicy">保存闭环与推送策略</a-button>
       </a-form>
@@ -193,11 +195,9 @@ import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import { http } from '@/api/http'
 import {
-  loadFeishuChats,
   loadFeishuSetting,
   saveFeishuSetting,
   sendFeishuTest,
-  type BotChat,
   type FeishuSetting
 } from '@/utils/feishu'
 
@@ -225,53 +225,21 @@ const itemCount = computed(() => userStore.myStats.itemCount)
 const postCount = computed(() => userStore.myStats.postCount)
 const replyCount = computed(() => userStore.myStats.replyCount)
 
-/* 飞书机器人设置（仅管理员） */
-const feishu = reactive<FeishuSetting>({
-  enabled: false,
-  chatId: '',
-  chatName: '',
-  appReady: false
-})
-const testing = ref(false)
-const chatsLoading = ref(false)
-const botChats = ref<BotChat[]>([])
-const chatHint = ref('')
+/* 个人飞书私聊提醒开关（所有用户） */
+const notifySaving = ref(false)
 
-const chatOptions = computed(() => {
-  const options = botChats.value.map((chat) => ({
-    label: chat.name,
-    value: chat.chatId
-  }))
-  // 已配置但不在当前列表（如手动输入 / 机器人已被移出群）时仍展示当前值
-  if (feishu.chatId && !options.some((item) => item.value === feishu.chatId)) {
-    options.unshift({
-      label: feishu.chatName || feishu.chatId,
-      value: feishu.chatId
-    })
-  }
-  return options
-})
-
-function onChatChange(value: unknown): void {
-  const chatId = String(value ?? '')
-  const picked = botChats.value.find((chat) => chat.chatId === chatId)
-  feishu.chatName = picked ? picked.name : chatId
-}
-
-async function refreshChats(): Promise<void> {
-  chatsLoading.value = true
+async function onToggleNotify(value: string | number | boolean): Promise<void> {
+  notifySaving.value = true
   try {
-    const result = await loadFeishuChats()
-    botChats.value = result.chats
-    chatHint.value =
-      result.message ||
-      (result.chats.length === 0
-        ? '未找到机器人所在的群：请先把应用机器人拉进目标群，或手动填写群聊 ID'
-        : '')
+    await userStore.setNotifyFeishu(Boolean(value))
   } finally {
-    chatsLoading.value = false
+    notifySaving.value = false
   }
 }
+
+/* 飞书机器人设置（仅管理员） */
+const feishu = reactive<FeishuSetting>({ enabled: false, appReady: false })
+const testing = ref(false)
 
 /* 闭环与推送策略（仅管理员） */
 const policy = reactive({
@@ -280,8 +248,7 @@ const policy = reactive({
   digest: true,
   digestIntervalMin: 60,
   dndStart: '22:00',
-  dndEnd: '08:00',
-  broadcast: false
+  dndEnd: '08:00'
 })
 
 onMounted(async () => {
@@ -289,7 +256,6 @@ onMounted(async () => {
   void notifyStore.refreshUnread()
   if (userStore.isAdmin) {
     Object.assign(feishu, await loadFeishuSetting())
-    void refreshChats()
     try {
       const settings = await http.get<typeof policy>('/policy/settings')
       Object.assign(policy, settings)
@@ -309,31 +275,25 @@ async function savePolicy(): Promise<void> {
 }
 
 async function saveFeishu(): Promise<void> {
-  if (feishu.enabled && !feishu.chatId.trim()) {
-    toast.warning('请先选择要推送的通知群')
-    return
-  }
-  if (await saveFeishuSetting({ ...feishu })) {
+  if (await saveFeishuSetting(feishu.enabled)) {
     toast.success('飞书机器人通知设置已保存')
   }
 }
 
 async function sendTest(): Promise<void> {
-  if (!feishu.chatId.trim()) {
-    toast.warning('请先选择要推送的通知群')
-    return
-  }
   if (!feishu.appReady) {
     toast.warning('服务端未配置飞书应用凭证，无法发送')
     return
   }
-  feishu.enabled = true
-  if (!(await saveFeishuSetting({ ...feishu }))) return
+  if (!feishu.enabled) {
+    feishu.enabled = true
+    if (!(await saveFeishuSetting(true))) return
+  }
   testing.value = true
   try {
     const result = await sendFeishuTest()
     if (result.ok) {
-      toast.success('测试消息已发送，请查看飞书群')
+      toast.success('测试消息已私聊发给你，请查看飞书')
     } else {
       toast.error(result.message || '测试消息发送失败')
     }
@@ -475,25 +435,7 @@ async function sendTest(): Promise<void> {
   margin-bottom: 12px;
 }
 
-.chat-select-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
 
-.chat-select {
-  flex: 1;
-  min-width: 0;
-}
-
-.chat-hint {
-  margin: 0 0 12px;
-  font-size: 12px;
-  line-height: 20px;
-  color: @text-tertiary;
-  word-break: break-all;
-}
 
 .feishu-actions {
   display: flex;

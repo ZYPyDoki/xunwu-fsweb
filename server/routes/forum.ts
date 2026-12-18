@@ -4,7 +4,6 @@
 import { Router } from 'express'
 import db, { generateId, mapPost, mapReply, writeLog } from '../db'
 import { requireAdmin, requireAuth } from '../auth'
-import { notifyNewPost, notifyNewReply } from '../notify'
 import {
   collectReplyTree,
   currentUser,
@@ -99,7 +98,6 @@ router.post('/posts', requireAuth, (req, res) => {
     now
   )
   const post = mapPost(findPost(id) as Record<string, unknown>)
-  notifyNewPost(post)
   res.status(201).json({ ...post, replyCount: 0 })
 })
 
@@ -226,7 +224,6 @@ router.post('/posts/:id/replies', requireAuth, (req, res) => {
   `).run(id, req.params.id, parentId, user.id, user.nickname, data.content, now)
   db.prepare('UPDATE posts SET updated_at = ? WHERE id = ?').run(now, req.params.id)
   const reply = mapReply(findReply(id) as Record<string, unknown>)
-  notifyNewReply(reply, String(post.title))
   res.status(201).json(reply)
 })
 

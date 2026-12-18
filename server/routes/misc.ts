@@ -9,17 +9,16 @@ import multer from 'multer'
 import { z } from 'zod'
 import { UPLOAD_DIR } from '../config'
 import { requireAdmin, requireAuth } from '../auth'
-import { getSetting, setSetting } from '../db'
+import db, { getSetting, setSetting } from '../db'
 import {
   digestIntervalMinutes,
-  listBotChats,
   loadFeishuSetting,
   saveFeishuSetting,
-  sendFeishuCardResult
+  sendFeishuCardToUser
 } from '../notify'
 import { matchThreshold } from '../match'
 import { expireDays } from '../policy'
-import { parseBody } from '../http'
+import { currentUser, parseBody } from '../http'
 
 const router = Router()
 
@@ -37,8 +36,7 @@ function policySettings() {
     digest: getSetting('feishu_digest', '1') === '1',
     digestIntervalMin: digestIntervalMinutes(),
     dndStart: getSetting('dnd_start', '22:00'),
-    dndEnd: getSetting('dnd_end', '08:00'),
-    broadcast: getSetting('feishu_broadcast', '0') === '1'
+    dndEnd: getSetting('dnd_end', '08:00')
   }
 }
 
@@ -54,8 +52,7 @@ router.put('/policy/settings', requireAdmin, (req, res) => {
       digest: z.boolean(),
       digestIntervalMin: z.number().int().min(5).max(1440),
       dndStart: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰开始时间格式为 HH:mm'),
-      dndEnd: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰结束时间格式为 HH:mm'),
-      broadcast: z.boolean()
+      dndEnd: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰结束时间格式为 HH:mm')
     }),
     req,
     res
@@ -67,7 +64,6 @@ router.put('/policy/settings', requireAdmin, (req, res) => {
   setSetting('digest_interval_min', String(data.digestIntervalMin))
   setSetting('dnd_start', data.dndStart)
   setSetting('dnd_end', data.dndEnd)
-  setSetting('feishu_broadcast', data.broadcast ? '1' : '0')
   res.json({ ok: true, settings: policySettings() })
 })
 
@@ -76,49 +72,31 @@ router.get('/feishu/settings', requireAdmin, (_req, res) => {
 })
 
 router.put('/feishu/settings', requireAdmin, (req, res) => {
-  const data = parseBody(
-    z.object({
-      enabled: z.boolean(),
-      chatId: z.string().trim().max(100, '群聊 ID 不超过 100 个字符').default(''),
-      chatName: z.string().trim().max(100).default('')
-    }),
-    req,
-    res
-  )
+  const data = parseBody(z.object({ enabled: z.boolean() }), req, res)
   if (!data) return
-  if (data.enabled && !data.chatId) {
-    res.status(400).json({ message: '请先选择要推送的通知群' })
-    return
-  }
-  if (data.chatId && !data.chatId.startsWith('oc_')) {
-    res.status(400).json({ message: '群聊 ID 需以 oc_ 开头，请从群列表中选择' })
-    return
-  }
-  const chatId = data.chatId ?? ''
-  saveFeishuSetting({
-    enabled: data.enabled,
-    chatId,
-    chatName: data.chatName || chatId
-  })
+  saveFeishuSetting({ enabled: data.enabled })
   res.json({ ok: true, settings: loadFeishuSetting() })
 })
 
-/** 应用机器人所在的群列表：供管理员选择通知群 */
-router.get('/feishu/chats', requireAdmin, async (_req, res) => {
-  res.json(await listBotChats())
-})
-
-router.post('/feishu/test', requireAdmin, async (_req, res) => {
+/** 给当前管理员发一条飞书私聊测试消息（验证应用机器人与本人可用范围） */
+router.post('/feishu/test', requireAdmin, async (req, res) => {
   const setting = loadFeishuSetting()
-  if (!setting.enabled || !setting.chatId) {
-    res.status(400).json({ message: '请先开启通知并选择通知群' })
+  if (!setting.enabled) {
+    res.status(400).json({ message: '请先开启飞书私聊通知' })
     return
   }
-  const result = await sendFeishuCardResult({
-    title: '✅ 飞书独立机器人测试',
+  const row = db
+    .prepare('SELECT feishu_open_id FROM users WHERE id = ?')
+    .get(currentUser(req).id) as { feishu_open_id: string | null } | undefined
+  const openId = String(row?.feishu_open_id ?? '')
+  if (!openId) {
+    res.status(400).json({ message: '当前账号未绑定飞书身份，无法发送私聊消息' })
+    return
+  }
+  const result = await sendFeishuCardToUser(openId, {
+    title: '✅ 飞书私聊通知测试',
     template: 'green',
-    content:
-      '**校园失物招领系统**\n这是一条测试消息，收到即表示应用机器人通知配置成功。'
+    content: '**校园失物招领系统**\n这是一条测试消息，收到即表示应用机器人私聊通知配置成功。'
   })
   res.json(result)
 })

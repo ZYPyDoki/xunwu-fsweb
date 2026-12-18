@@ -259,9 +259,7 @@ async function main() {
   const feishuSave = await api('PUT', '/feishu/settings', {
     cookie: admin.cookie,
     body: {
-      enabled: Boolean(feishu.data?.enabled),
-      chatId: String(feishu.data?.chatId ?? ''),
-      chatName: String(feishu.data?.chatName ?? '')
+      enabled: Boolean(feishu.data?.enabled)
     }
   })
   check('管理员可保存飞书通知配置', feishuSave.status === 200 && feishuSave.data?.ok === true)

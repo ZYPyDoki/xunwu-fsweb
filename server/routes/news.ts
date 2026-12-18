@@ -4,7 +4,6 @@
 import { Router } from 'express'
 import db, { generateId, mapNews, writeLog } from '../db'
 import { requireAdmin } from '../auth'
-import { notifyNewsPublished } from '../notify'
 import {
   currentUser,
   findNews,
@@ -103,7 +102,6 @@ router.post('/news', requireAdmin, (req, res) => {
     detail: `发布资讯「${data.title}」`
   })
   const created = mapNews(findNews(id) as Record<string, unknown>)
-  notifyNewsPublished(created)
   res.status(201).json(created)
 })
 

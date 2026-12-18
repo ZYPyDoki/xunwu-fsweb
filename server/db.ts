@@ -218,6 +218,8 @@ function ensureColumn(table: string, column: string, ddl: string): void {
 ensureColumn('users', 'feishu_open_id', 'feishu_open_id TEXT')
 ensureColumn('users', 'feishu_union_id', 'feishu_union_id TEXT')
 ensureColumn('users', 'feishu_tenant_key', 'feishu_tenant_key TEXT')
+// 飞书私聊提醒开关：默认开启，用户可在个人中心关闭
+ensureColumn('users', 'notify_feishu', 'notify_feishu INTEGER NOT NULL DEFAULT 1')
 ensureColumn('items', 'contact_open_id', "contact_open_id TEXT NOT NULL DEFAULT ''")
 // 闭环服务新增列：敏感标记 / 隐藏特征 / 超期时间 / 下架原因 / 归档时间
 ensureColumn('items', 'sensitive', 'sensitive INTEGER NOT NULL DEFAULT 0')
@@ -430,6 +432,7 @@ export function mapUser(row: Row): User {
     className: String(row.class_name ?? row.className ?? ''),
     status: (row.status as User['status']) ?? 'normal',
     contact: String(row.contact ?? ''),
+    notifyFeishu: asNumber(row.notify_feishu ?? row.notifyFeishu, 1) === 1,
     createdAt: asNumber(row.created_at ?? row.createdAt)
   }
 }

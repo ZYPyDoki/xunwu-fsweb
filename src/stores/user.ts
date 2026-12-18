@@ -136,6 +136,18 @@ export const useUserStore = defineStore('user', {
       }
     },
 
+    /** 切换飞书私聊提醒开关（只影响自己） */
+    async setNotifyFeishu(enabled: boolean): Promise<boolean> {
+      try {
+        await http.patch('/users/me/notify', { notifyFeishu: enabled })
+        if (this.currentUser) this.currentUser.notifyFeishu = enabled
+        Message.success(enabled ? '已开启飞书私聊提醒' : '已关闭飞书私聊提醒')
+        return true
+      } catch {
+        return false
+      }
+    },
+
     async fetchMyStats(): Promise<MyStats> {
       try {
         const result = await http.get<MyStats>('/users/me/stats')

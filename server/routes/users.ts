@@ -5,7 +5,6 @@
 import { Router } from 'express'
 import db, { mapUser, writeLog } from '../db'
 import { clearSessionCookie, requireAdmin, requireAuth } from '../auth'
-import { notifyUserBanned } from '../notify'
 import {
   currentUser,
   forbidden,
@@ -24,6 +23,22 @@ router.post('/auth/logout', (req, res) => {
 
 router.get('/auth/me', requireAuth, (req, res) => {
   res.json({ user: currentUser(req) })
+})
+
+/** 个人私聊提醒开关：用户可自行关闭，只影响自己 */
+router.patch('/users/me/notify', requireAuth, (req, res) => {
+  const data = parseBody(
+    zod.object({ notifyFeishu: zod.boolean() }),
+    req,
+    res
+  )
+  if (!data) return
+  const user = currentUser(req)
+  db.prepare('UPDATE users SET notify_feishu = ? WHERE id = ?').run(
+    data.notifyFeishu ? 1 : 0,
+    user.id
+  )
+  res.json({ ok: true, notifyFeishu: data.notifyFeishu })
 })
 
 router.get('/users/me/stats', requireAuth, (req, res) => {
@@ -131,7 +146,6 @@ router.patch('/users/:id/status', requireAdmin, (req, res) => {
     targetId: targetUser.id,
     detail: `${data.status === 'banned' ? '封禁' : '解封'}用户「${targetUser.nickname}（${targetUser.studentId}）」`
   })
-  if (data.status === 'banned') notifyUserBanned({ ...targetUser, status: 'banned' })
   res.json({ ok: true, status: data.status })
 })
 

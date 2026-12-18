@@ -31,6 +31,8 @@ export interface User {
   status: UserStatus
   /** 联系方式（手机号或微信号），可选 */
   contact?: string
+  /** 是否接收飞书私聊提醒（默认 true，用户可在个人中心关闭） */
+  notifyFeishu?: boolean
   /** 创建时间戳（ms） */
   createdAt: number
   /** 后台用户列表附带的发布数（接口返回） */

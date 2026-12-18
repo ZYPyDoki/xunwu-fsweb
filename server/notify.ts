@@ -2,18 +2,19 @@
  * server/notify.ts
  * 职责：
  *   1) 站内通知：按用户投递，命中匹配 / 认领 / 核验 / 归还 / 超期时触发；
- *   2) 飞书独立机器人通知：使用应用凭证换取 tenant_access_token，
- *      通过 IM 开放接口（/open-apis/im/v1/messages）以应用身份向群聊发卡片；
- *      一个时间窗内的多条通知合并成一张卡片，免打扰时段内不推，未命中不推；
- *   3) 旧的全量广播（新帖 / 新回复 / 新资讯 / 封禁）默认关闭，需管理员显式开启。
+ *   2) 飞书个人私聊通知：使用应用凭证换取 tenant_access_token，
+ *      通过 IM 开放接口（/open-apis/im/v1/messages，receive_id_type=open_id）
+ *      以应用机器人身份给用户本人发私聊卡片；
+ *      按用户分组把多条通知合并成一张卡片，免打扰时段内不推，用户可自行关闭；
+ *   3) 不再提供群通知与全量广播。
  * 依赖：飞书开发者后台为应用开启「机器人」能力，并申请
- *      「以应用的身份发消息（im:message:send_as_bot）」与
- *      「获取群组信息（im:chat:readonly）」权限后发布版本。
+ *      「以应用的身份发消息（im:message:send_as_bot）」权限后发布版本；
+ *      接收者需在应用可用范围内。
  * 配置保存在 settings 表，由管理员在个人中心维护；发送失败只记录服务端日志。
  */
 import { FEISHU, FEISHU_ENABLED } from './config'
 import db, { generateId, getSetting, mapNotification, setSetting } from './db'
-import type { News, Post, Reply, User, NotificationType } from '../src/types'
+import type { NotificationType } from '../src/types'
 
 type CardTemplate = 'blue' | 'green' | 'red' | 'orange' | 'grey'
 
@@ -25,18 +26,8 @@ interface CardPayload {
 
 export interface FeishuSetting {
   enabled: boolean
-  /** 目标群聊 ID（oc_ 开头）；应用机器人必须已在该群中 */
-  chatId: string
-  /** 群名称（仅用于展示） */
-  chatName: string
   /** 服务端是否已配置飞书应用凭证（FEISHU_APP_ID / FEISHU_APP_SECRET） */
   appReady: boolean
-}
-
-export interface BotChat {
-  chatId: string
-  name: string
-  description: string
 }
 
 export interface BotResult {
@@ -47,59 +38,45 @@ export interface BotResult {
 const FEISHU_OPEN_API = 'https://open.feishu.cn/open-apis'
 const TENANT_TOKEN_URL = `${FEISHU_OPEN_API}/auth/v3/tenant_access_token/internal`
 const MESSAGE_CREATE_URL = `${FEISHU_OPEN_API}/im/v1/messages`
-const BOT_CHATS_URL = `${FEISHU_OPEN_API}/im/v1/chats`
 
 export function loadFeishuSetting(): FeishuSetting {
   return {
     enabled: getSetting('feishu_enabled', '0') === '1',
-    chatId: getSetting('feishu_chat_id', ''),
-    chatName: getSetting('feishu_chat_name', ''),
     appReady: FEISHU_ENABLED
   }
 }
 
-export function saveFeishuSetting(setting: {
-  enabled: boolean
-  chatId: string
-  chatName?: string
-}): void {
+export function saveFeishuSetting(setting: { enabled: boolean }): void {
   setSetting('feishu_enabled', setting.enabled ? '1' : '0')
-  setSetting('feishu_chat_id', setting.chatId.trim())
-  if (setting.chatName !== undefined) {
-    setSetting('feishu_chat_name', setting.chatName.trim())
-  }
 }
 
 /* --------------------------- 应用机器人客户端 --------------------------- */
 
 let tokenCache: { token: string; expiresAt: number } | null = null
 
-/** 飞书错误码 → 面向管理员的中文提示（来自开放平台「发送消息 / 群列表」文档） */
+/** 飞书错误码 → 面向管理员的中文提示（来自开放平台「发送消息」文档） */
 export function feishuErrorText(code: number, msg = ''): string {
   switch (code) {
-    case 230002:
-      return '应用机器人不在该群聊中，请先把机器人拉进目标群'
     case 230006:
-    case 232025:
       return '应用未开启机器人能力，请在飞书开发者后台「应用能力」中添加机器人并发布版本'
     case 230013:
-      return '目标群不在应用机器人的可用范围内，请调整应用可用范围并发布版本'
-    case 230018:
-      return '群设置禁止机器人在本群发言，请检查群设置'
+      return '接收者不在应用机器人的可用范围内，请调整应用可用范围并发布版本'
     case 230020:
       return '发送过于频繁，请稍后重试'
+    case 230027:
+      return '缺少应用权限，请在开发者后台申请「以应用的身份发消息（im:message:send_as_bot）」并发布版本'
+    case 230029:
+      return '该用户已离职，无法发送私聊消息'
     case 230034:
-      return '群聊 ID 无效，请重新选择通知群'
-    case 230035:
-      return '没有发送消息的权限（群可能已禁言或受沟通权限管控）'
-    case 232009:
-      return '目标群已解散，请重新选择通知群'
-    case 232034:
-      return '应用在本租户下未安装或未启用，请先启用应用'
+      return '接收者 ID 无效，无法发送私聊消息'
+    case 230053:
+      return '对方已设置不再接收机器人消息'
+    case 230099:
+      return '卡片内容创建失败，请稍后重试'
     case 99991663:
       return 'tenant_access_token 已失效，请稍后重试'
     case 99991672:
-      return '缺少应用权限：请在开发者后台申请「以应用的身份发消息（im:message:send_as_bot）」和「获取群组信息（im:chat:readonly）」并发布版本'
+      return '缺少应用权限：请在开发者后台申请「以应用的身份发消息（im:message:send_as_bot）」并发布版本'
     default:
       return msg || `飞书接口返回错误（${code}）`
   }
@@ -135,53 +112,6 @@ export async function getTenantAccessToken(): Promise<string> {
   return token
 }
 
-/** 获取应用机器人所在的群列表（供管理员选择通知群） */
-export async function listBotChats(): Promise<{ chats: BotChat[]; message?: string }> {
-  if (FEISHU.mock) {
-    return {
-      chats: [
-        {
-          chatId: 'oc_mock_group_0001',
-          name: '测试通知群（mock）',
-          description: '本地调试用'
-        }
-      ]
-    }
-  }
-  if (!FEISHU.appId || !FEISHU.appSecret) {
-    return { chats: [], message: '服务端未配置 FEISHU_APP_ID / FEISHU_APP_SECRET' }
-  }
-  try {
-    const token = await getTenantAccessToken()
-    const response = await fetch(`${BOT_CHATS_URL}?page_size=100`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000)
-    })
-    const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
-    const code = typeof data.code === 'number' ? data.code : -1
-    if (!response.ok || code !== 0) {
-      if (code === 99991663) tokenCache = null
-      return { chats: [], message: feishuErrorText(code, String(data.msg ?? '')) }
-    }
-    const inner = (data.data ?? {}) as Record<string, unknown>
-    const items = Array.isArray(inner.items) ? (inner.items as Record<string, unknown>[]) : []
-    const chats = items
-      .filter((item) => typeof item.chat_id === 'string')
-      .map((item) => ({
-        chatId: String(item.chat_id),
-        name: String(item.name ?? item.chat_id),
-        description: String(item.description ?? '')
-      }))
-    return { chats }
-  } catch (error) {
-    console.warn('[feishu-bot] 获取群列表失败', error)
-    return {
-      chats: [],
-      message: error instanceof Error ? error.message : '获取群列表失败'
-    }
-  }
-}
-
 /** 卡片内容：IM 发送接口的 content 为卡片对象序列化后的字符串 */
 function buildCard(payload: CardPayload): Record<string, unknown> {
   const time = new Date().toLocaleString('zh-CN', { hour12: false })
@@ -202,13 +132,15 @@ function buildCard(payload: CardPayload): Record<string, unknown> {
   }
 }
 
-/** 以应用机器人身份向配置的群发送卡片，返回详细结果（测试接口用） */
-export async function sendFeishuCardResult(payload: CardPayload): Promise<BotResult> {
-  const setting = loadFeishuSetting()
-  if (!setting.enabled) return { ok: false, message: '飞书机器人通知未开启' }
-  if (!setting.chatId) return { ok: false, message: '请先选择要推送的通知群' }
+/** 以应用机器人身份给指定用户发私聊卡片（receive_id_type=open_id） */
+export async function sendFeishuCardToUser(
+  openId: string,
+  payload: CardPayload
+): Promise<BotResult> {
+  const target = openId.trim()
+  if (!target) return { ok: false, message: '该用户未绑定飞书身份' }
   if (FEISHU.mock) {
-    console.log(`[feishu-bot] mock 发送成功：${payload.title}`)
+    console.log(`[feishu-bot] mock 私聊发送成功 open_id=${target}：${payload.title}`)
     return { ok: true, message: 'mock 模式：模拟发送成功' }
   }
   if (!FEISHU.appId || !FEISHU.appSecret) {
@@ -219,14 +151,14 @@ export async function sendFeishuCardResult(payload: CardPayload): Promise<BotRes
   }
   try {
     const token = await getTenantAccessToken()
-    const response = await fetch(`${MESSAGE_CREATE_URL}?receive_id_type=chat_id`, {
+    const response = await fetch(`${MESSAGE_CREATE_URL}?receive_id_type=open_id`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json; charset=utf-8'
       },
       body: JSON.stringify({
-        receive_id: setting.chatId,
+        receive_id: target,
         msg_type: 'interactive',
         content: JSON.stringify(buildCard(payload))
       }),
@@ -238,23 +170,18 @@ export async function sendFeishuCardResult(payload: CardPayload): Promise<BotRes
       if (code === 99991663) tokenCache = null
       const message = feishuErrorText(code, String(data.msg ?? ''))
       console.warn(
-        `[feishu-bot] 发送失败 code=${code} msg=${String(data.msg ?? '')} chat=${setting.chatId}`
+        `[feishu-bot] 私聊发送失败 code=${code} msg=${String(data.msg ?? '')} open_id=${target}`
       )
       return { ok: false, message }
     }
     return { ok: true, message: '发送成功' }
   } catch (error) {
-    console.warn('[feishu-bot] 发送异常', error)
+    console.warn('[feishu-bot] 私聊发送异常', error)
     return {
       ok: false,
       message: error instanceof Error ? error.message : '飞书接口调用失败'
     }
   }
-}
-
-export async function sendFeishuCard(payload: CardPayload): Promise<boolean> {
-  const result = await sendFeishuCardResult(payload)
-  return result.ok
 }
 
 /* ----------------------------- 站内通知 ----------------------------- */
@@ -299,7 +226,7 @@ export function unreadCount(userId: string): number {
   ).c
 }
 
-/* --------------------------- 合并卡片推送 --------------------------- */
+/* --------------------------- 个人私聊合并推送 --------------------------- */
 
 /** 免打扰时段（默认 22:00 - 08:00，可通过 settings 调整） */
 export function inDndWindow(now = new Date()): boolean {
@@ -315,88 +242,76 @@ export function inDndWindow(now = new Date()): boolean {
   return start <= end ? current >= start && current < end : current >= start || current < end
 }
 
-/** 合并推送间隔（分钟），默认 60；窗口内多条通知只发一张卡片 */
+/** 合并推送间隔（分钟），默认 60；窗口内同一用户的多条通知只发一张卡片 */
 export function digestIntervalMinutes(): number {
   const raw = Number(getSetting('digest_interval_min', '60'))
   return Number.isFinite(raw) && raw >= 5 ? raw : 60
 }
 
 /**
- * 把尚未推送的通知合并成一张卡片发到群机器人。
- * @returns 是否实际发送成功
+ * 按用户分组，把尚未推送的站内通知合并成一张卡片私聊发给本人。
+ * 只发给事件当事人；用户关闭私聊提醒或未绑定飞书时只标记已处理，不发送。
+ * @returns 本轮是否至少成功发送了一条
  */
 export async function flushDigest(): Promise<boolean> {
   const setting = loadFeishuSetting()
-  if (!setting.enabled || !setting.chatId.trim()) return false
+  if (!setting.enabled) return false
   if (getSetting('feishu_digest', '1') !== '1') return false
   if (inDndWindow()) return false
 
-  const rows = db
-    .prepare('SELECT * FROM notifications WHERE digested = 0 ORDER BY created_at ASC LIMIT 20')
-    .all() as Record<string, unknown>[]
-  if (rows.length === 0) return false
+  const userIds = db
+    .prepare('SELECT DISTINCT user_id FROM notifications WHERE digested = 0 LIMIT 200')
+    .all() as { user_id: string }[]
+  if (userIds.length === 0) return false
 
-  const notifications = rows.map(mapNotification)
-  const lines = notifications
-    .slice(0, 8)
-    .map((item) => `• **${item.title}**${item.content ? `\n  ${item.content}` : ''}`)
-  const total = (
-    db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE digested = 0').get() as { c: number }
-  ).c
-  if (total > lines.length) lines.push(`…… 另有 ${total - lines.length} 条，登录后查看`)
+  let anySent = false
+  for (const { user_id: userId } of userIds) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM notifications WHERE user_id = ? AND digested = 0
+         ORDER BY created_at ASC LIMIT 20`
+      )
+      .all(userId) as Record<string, unknown>[]
+    if (rows.length === 0) continue
 
-  const sent = await sendFeishuCard({
-    title: `🔔 失物招领 · ${total} 条新提醒`,
-    template: 'blue',
-    content: `${lines.join('\n')}\n\n仅推送命中匹配 / 认领进展，登录系统查看详情`
-  })
-  if (sent) {
-    const mark = db.prepare('UPDATE notifications SET digested = 1 WHERE id = ?')
-    db.transaction(() => notifications.forEach((item) => mark.run(item.id)))()
+    const userRow = db
+      .prepare('SELECT feishu_open_id, notify_feishu FROM users WHERE id = ?')
+      .get(userId) as { feishu_open_id: string | null; notify_feishu: number } | undefined
+    const openId = String(userRow?.feishu_open_id ?? '')
+    const enabledForUser = userRow ? Number(userRow.notify_feishu) !== 0 : false
+
+    // 未绑定飞书或用户关闭私聊提醒：标记已处理，不发送也不堆积
+    if (!openId || !enabledForUser) {
+      const mark = db.prepare('UPDATE notifications SET digested = 1 WHERE id = ?')
+      db.transaction(() => rows.forEach((row) => mark.run(String(row.id))))()
+      continue
+    }
+
+    const notifications = rows.map(mapNotification)
+    const lines = notifications
+      .slice(0, 8)
+      .map((item) => `• **${item.title}**${item.content ? `\n  ${item.content}` : ''}`)
+    const total = (
+      db
+        .prepare(
+          'SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND digested = 0'
+        )
+        .get(userId) as { c: number }
+    ).c
+    if (total > lines.length) lines.push(`…… 另有 ${total - lines.length} 条，登录后查看`)
+
+    const result = await sendFeishuCardToUser(openId, {
+      title: `🔔 失物招领 · ${total} 条新提醒`,
+      template: 'blue',
+      content: `${lines.join('\n')}\n\n仅推送与你相关的匹配 / 认领进展，登录系统查看详情`
+    })
+    if (result.ok) {
+      anySent = true
+      const mark = db.prepare('UPDATE notifications SET digested = 1 WHERE id = ?')
+      db.transaction(() => notifications.forEach((item) => mark.run(item.id)))()
+    } else {
+      console.warn(`[feishu-bot] 用户 ${userId} 私聊推送失败：${result.message}`)
+    }
   }
-  return sent
-}
-
-/* --------------------------- 旧的全量广播 --------------------------- */
-
-/** 全量广播开关：默认关闭，避免打扰（管理员可在个人中心开启） */
-function broadcastEnabled(): boolean {
-  return getSetting('feishu_broadcast', '0') === '1'
-}
-
-/** 业务通知：全部异步触发，不阻塞接口响应 */
-export function notifyNewPost(post: Post): void {
-  if (!broadcastEnabled()) return
-  void sendFeishuCard({
-    title: '📝 论坛有新帖发布',
-    template: 'blue',
-    content: `**${post.title}**\n板块：${post.board}\n发布人：${post.authorName}`
-  })
-}
-
-export function notifyNewReply(reply: Reply, postTitle: string): void {
-  if (!broadcastEnabled()) return
-  void sendFeishuCard({
-    title: '💬 帖子收到新回复',
-    template: 'green',
-    content: `**${postTitle}**\n回复人：${reply.authorName}\n内容：${reply.content.slice(0, 80)}`
-  })
-}
-
-export function notifyUserBanned(user: User): void {
-  if (!broadcastEnabled()) return
-  void sendFeishuCard({
-    title: '⛔ 有用户被封禁',
-    template: 'red',
-    content: `**${user.nickname}**（${user.studentId}）\n学院 / 班级：${user.college} · ${user.className}`
-  })
-}
-
-export function notifyNewsPublished(news: News): void {
-  if (!broadcastEnabled()) return
-  void sendFeishuCard({
-    title: '📰 校园资讯更新',
-    template: 'orange',
-    content: `**${news.title}**\n标签：${news.tag}\n作者：${news.author}`
-  })
+  return anySent
 }
