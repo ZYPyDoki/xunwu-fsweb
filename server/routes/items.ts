@@ -15,7 +15,7 @@ import {
   text,
   zod
 } from '../http'
-import { matchesOf } from '../match'
+import { matchesOf } from '../matching'
 import {
   announceItem,
   assertStatusTransition,
@@ -171,7 +171,7 @@ function contactOpenIdExists(openId: string): boolean {
   )
 }
 
-router.post('/items', requireAuth, (req, res) => {
+router.post('/items', requireAuth, async (req, res) => {
   const data = parseBody(itemCreateSchema, req, res)
   if (!data) return
   if (data.contactOpenId && !contactOpenIdExists(data.contactOpenId)) {
@@ -221,7 +221,7 @@ router.post('/items', requireAuth, (req, res) => {
     )
     .get(id) as Record<string, unknown>
   // 发布后立即匹配并通知命中方（订阅者 + 被匹配到的物品发布者）
-  announceItem(id)
+  await announceItem(id)
   res.status(201).json(serializeItem(row, req.user))
 })
 
@@ -239,7 +239,7 @@ const itemUpdateSchema = zod.object({
   secret: zod.string().trim().max(200, '隐藏特征不超过 200 字').optional()
 })
 
-router.patch('/items/:id', requireAuth, (req, res) => {
+router.patch('/items/:id', requireAuth, async (req, res) => {
   const row = findItem(req.params.id)
   if (!row) {
     res.status(404).json({ message: '物品不存在' })
@@ -329,7 +329,7 @@ router.patch('/items/:id', requireAuth, (req, res) => {
   // 关键信息变了：重新匹配并通知命中方
   const matchFields = ['type', 'title', 'category', 'description', 'location', 'time']
   if (matchFields.some((key) => data[key as keyof typeof data] !== undefined)) {
-    announceItem(req.params.id)
+    await announceItem(req.params.id)
   }
   res.json(serializeItem(updated, req.user))
 })
@@ -351,6 +351,7 @@ router.delete('/items/:id', requireAuth, (req, res) => {
       req.params.id,
       req.params.id
     )
+    db.prepare('DELETE FROM item_embeddings WHERE item_id = ?').run(req.params.id)
   })()
   if (isAdmin(req)) {
     writeLog({
@@ -390,7 +391,7 @@ router.patch('/items/:id/pin', requireAdmin, (req, res) => {
  * 状态流转：只允许「下架」与「重新上架」。
  * 「已认领」必须走认领核验，「归档」由归还确认自动完成，避免任何人直接把物品标成已找回。
  */
-router.patch('/items/:id/status', requireAuth, (req, res) => {
+router.patch('/items/:id/status', requireAuth, async (req, res) => {
   const data = parseBody(
     zod.object({
       status: zod.enum(['active', 'offline'])
@@ -436,7 +437,7 @@ router.patch('/items/:id/status', requireAuth, (req, res) => {
          WHERE item_id = ? AND status IN ('pending','approved')`
       ).run(Date.now(), req.params.id)
     })()
-    announceItem(req.params.id)
+    await announceItem(req.params.id)
   }
 
   if (isAdmin(req)) {
@@ -494,11 +495,13 @@ router.post('/items/batch-delete', requireAdmin, (req, res) => {
   const remove = db.prepare('DELETE FROM items WHERE id = ?')
   const removeClaims = db.prepare('DELETE FROM claims WHERE item_id = ?')
   const removeMatches = db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?')
+  const removeEmbeddings = db.prepare('DELETE FROM item_embeddings WHERE item_id = ?')
   db.transaction(() =>
     data.ids.forEach((id) => {
       remove.run(id)
       removeClaims.run(id)
       removeMatches.run(id, id)
+      removeEmbeddings.run(id)
     })
   )()
   writeLog({

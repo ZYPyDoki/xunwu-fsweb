@@ -141,6 +141,12 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-claims',
         component: () => import('@/views/admin/ClaimManage.vue'),
         meta: { requireAuth: true, requireAdmin: true, title: '认领核验' }
+      },
+      {
+        path: 'matching',
+        name: 'admin-matching',
+        component: () => import('@/views/admin/MatchingManage.vue'),
+        meta: { requireAuth: true, requireAdmin: true, title: '匹配引擎' }
       }
     ]
   },

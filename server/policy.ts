@@ -7,7 +7,7 @@
  * 路由层只调用这里，不各自实现规则。
  */
 import db, { getSetting, mapItem, mapSubscription } from './db'
-import { computeMatchesFor, subscriptionHits, type MatchPair } from './match'
+import { computeMatchesFor, subscriptionHits } from './matching'
 import { pushNotification } from './notify'
 import type { ItemCategory, ItemStatus, ItemType, LostItem, User } from '../src/types'
 
@@ -132,7 +132,7 @@ export function serializeItem(row: Record<string, unknown>, viewer?: User | null
 }
 
 /** 发布 / 修改后重新匹配并通知命中方（订阅命中 + 既有物品被匹配） */
-export function announceItem(itemId: string): void {
+export async function announceItem(itemId: string): Promise<void> {
   const row = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId) as
     | Record<string, unknown>
     | undefined
@@ -140,7 +140,7 @@ export function announceItem(itemId: string): void {
   const item = mapItem(row)
   if (item.status !== 'active') return
 
-  const pairs: MatchPair[] = computeMatchesFor(itemId)
+  const pairs = await computeMatchesFor(itemId)
   if (pairs.length > 0) {
     // 新物品的发布者：合并成一条通知，避免逐条打扰
     const lines = pairs

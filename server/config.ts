@@ -51,6 +51,10 @@ export const DATA_DIR = path.resolve(
   process.env.DATA_DIR || path.join(ROOT_DIR, 'data')
 )
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads')
+/** 本地语义模型目录（默认 DATA_DIR/models，可用 MODEL_DIR 覆盖） */
+export const MODEL_DIR = path.resolve(
+  process.env.MODEL_DIR || path.join(DATA_DIR, 'models')
+)
 export const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'app.db')
 export const DIST_DIR = path.join(ROOT_DIR, 'dist')
 

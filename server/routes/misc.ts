@@ -16,8 +16,13 @@ import {
   saveFeishuSetting,
   sendFeishuCardToUser
 } from '../notify'
-import { matchThreshold } from '../match'
 import { expireDays } from '../policy'
+import {
+  matchingSettings,
+  recomputeAllMatches,
+  saveMatchingSettings,
+  warmupSemanticModel
+} from '../matching'
 import { currentUser, parseBody } from '../http'
 
 const router = Router()
@@ -26,13 +31,12 @@ const router = Router()
 
 /** 登录用户可读的策略（发布页提示有效期用） */
 router.get('/policy', requireAuth, (_req, res) => {
-  res.json({ expireDays: expireDays(), matchThreshold: matchThreshold() })
+  res.json({ expireDays: expireDays() })
 })
 
 function policySettings() {
   return {
     expireDays: expireDays(),
-    matchThreshold: matchThreshold(),
     digest: getSetting('feishu_digest', '1') === '1',
     digestIntervalMin: digestIntervalMinutes(),
     dndStart: getSetting('dnd_start', '22:00'),
@@ -48,7 +52,6 @@ router.put('/policy/settings', requireAdmin, (req, res) => {
   const data = parseBody(
     z.object({
       expireDays: z.number().int().min(1).max(365),
-      matchThreshold: z.number().int().min(30).max(100),
       digest: z.boolean(),
       digestIntervalMin: z.number().int().min(5).max(1440),
       dndStart: z.string().regex(/^\d{1,2}:\d{2}$/, '免打扰开始时间格式为 HH:mm'),
@@ -59,12 +62,43 @@ router.put('/policy/settings', requireAdmin, (req, res) => {
   )
   if (!data) return
   setSetting('item_expire_days', String(data.expireDays))
-  setSetting('match_threshold', String(data.matchThreshold))
   setSetting('feishu_digest', data.digest ? '1' : '0')
   setSetting('digest_interval_min', String(data.digestIntervalMin))
   setSetting('dnd_start', data.dndStart)
   setSetting('dnd_end', data.dndEnd)
   res.json({ ok: true, settings: policySettings() })
+})
+
+/* ------------------------------ 匹配引擎 ------------------------------ */
+
+/** 当前匹配引擎、阈值与语义模型状态（管理员） */
+router.get('/matching/settings', requireAdmin, (_req, res) => {
+  res.json(matchingSettings())
+})
+
+/** 切换匹配引擎 / 调整阈值（旧版规则匹配 / 新版语义匹配） */
+router.put('/matching/settings', requireAdmin, (req, res) => {
+  const data = parseBody(
+    z.object({
+      engine: z.enum(['legacy', 'semantic']),
+      threshold: z.number().int().min(30).max(100)
+    }),
+    req,
+    res
+  )
+  if (!data) return
+  res.json({ ok: true, settings: saveMatchingSettings(data.engine, data.threshold) })
+})
+
+/** 预热语义模型（加载 bge-base-zh-v1.5，不阻塞保存设置） */
+router.post('/matching/warmup', requireAdmin, async (_req, res) => {
+  res.json(await warmupSemanticModel())
+})
+
+/** 按当前引擎重算全部进行中物品的匹配（不发送通知） */
+router.post('/matching/recompute', requireAdmin, async (_req, res) => {
+  const result = await recomputeAllMatches()
+  res.json({ ok: true, ...result })
 })
 
 router.get('/feishu/settings', requireAdmin, (_req, res) => {

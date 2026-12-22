@@ -136,9 +136,7 @@
         <a-form-item label="物品有效期（天）：超期自动下架">
           <a-input-number v-model="policy.expireDays" :min="1" :max="365" />
         </a-form-item>
-        <a-form-item label="匹配阈值（30-100）：越高越准、越少打扰">
-          <a-input-number v-model="policy.matchThreshold" :min="30" :max="100" />
-        </a-form-item>
+
         <a-form-item label="合并推送间隔（分钟）：同一用户多条提醒合成一张卡片">
           <a-input-number v-model="policy.digestIntervalMin" :min="5" :max="1440" />
         </a-form-item>
@@ -244,7 +242,6 @@ const testing = ref(false)
 /* 闭环与推送策略（仅管理员） */
 const policy = reactive({
   expireDays: 30,
-  matchThreshold: 65,
   digest: true,
   digestIntervalMin: 60,
   dndStart: '22:00',

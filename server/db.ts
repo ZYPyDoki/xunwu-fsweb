@@ -184,6 +184,15 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions(user_id, created_at DESC);
 
+-- 语义匹配向量缓存：标题/描述变化后 text_hash 不一致会自动重算
+CREATE TABLE IF NOT EXISTS item_embeddings (
+  item_id    TEXT PRIMARY KEY,
+  model      TEXT NOT NULL,
+  text_hash  TEXT NOT NULL,
+  vector     TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- 站内通知：按用户投递，digested 标记是否已进入合并卡片
 CREATE TABLE IF NOT EXISTS notifications (
   id          TEXT PRIMARY KEY,

@@ -25,6 +25,7 @@ import feishuRoutes from './routes/feishu'
 import claimsRoutes from './routes/claims'
 import subscriptionsRoutes from './routes/subscriptions'
 import { startJobs } from './jobs'
+import { preloadMatchingEngine } from './matching'
 
 const app = express()
 app.set('trust proxy', 1)
@@ -141,6 +142,7 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`[server] listening on http://${HOST}:${PORT}`)
   console.log(`[server] upload dir: ${UPLOAD_DIR}`)
   startJobs()
+  preloadMatchingEngine()
 })
 
 function shutdown(signal: string): void {
