@@ -5,6 +5,7 @@
  *       首次启动把前端原有种子数据原样写入，保证页面内容与之前一致。
  */
 import Database from 'better-sqlite3'
+import * as sqliteVec from 'sqlite-vec'
 import { DB_PATH, SEED, FEISHU } from './config'
 import {
   usersSeed,
@@ -24,6 +25,7 @@ import type {
   OperationTarget,
   Claim,
   Match,
+  MatchSource,
   Subscription,
   Notification
 } from '../src/types'
@@ -32,6 +34,18 @@ const db = new Database(DB_PATH)
 db.pragma('journal_mode = WAL')
 db.pragma('foreign_keys = ON')
 db.pragma('busy_timeout = 5000')
+
+/** sqlite-vec：向量存储与余弦距离检索（向量匹配引擎使用） */
+let vectorStoreReady = false
+try {
+  db.loadExtension(sqliteVec.getLoadablePath())
+  vectorStoreReady = true
+} catch (error) {
+  console.warn(
+    `[db] sqlite-vec 扩展加载失败，向量匹配不可用：${error instanceof Error ? error.message : String(error)}`
+  )
+}
+export const VECTOR_STORE_READY = vectorStoreReady
 
 /* ----------------------------- 表结构 ----------------------------- */
 
@@ -165,6 +179,7 @@ CREATE TABLE IF NOT EXISTS matches (
   target_id  TEXT NOT NULL,
   score      INTEGER NOT NULL,
   reasons    TEXT NOT NULL DEFAULT '[]',
+  sources    TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
   UNIQUE(item_id, target_id)
 );
@@ -236,6 +251,38 @@ ensureColumn('items', 'secret', "secret TEXT NOT NULL DEFAULT ''")
 ensureColumn('items', 'expires_at', 'expires_at INTEGER')
 ensureColumn('items', 'offline_reason', "offline_reason TEXT NOT NULL DEFAULT ''")
 ensureColumn('items', 'archived_at', 'archived_at INTEGER')
+// 匹配来源：legacy / semantic / vector，可多个（语义 + 向量同时命中）
+ensureColumn('matches', 'sources', "sources TEXT NOT NULL DEFAULT '[]'")
+
+/* ----------------------- 向量匹配存储（sqlite-vec） ----------------------- */
+if (vectorStoreReady) {
+  try {
+    db.exec(`
+      -- 物品向量元信息：记录标题/描述与图片 hash，内容变化时自动重算
+      CREATE TABLE IF NOT EXISTS item_vector_meta (
+        item_id    TEXT PRIMARY KEY,
+        model      TEXT NOT NULL,
+        text_hash  TEXT NOT NULL,
+        image_hash TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+      -- 统一向量索引：同一物品可存 text / image 两种 modality，共享 Chinese-CLIP 512 维空间
+      CREATE VIRTUAL TABLE IF NOT EXISTS item_vec_index USING vec0(
+        vector_id TEXT PRIMARY KEY,
+        item_id TEXT,
+        kind TEXT,
+        category TEXT,
+        item_type TEXT,
+        embedding FLOAT[512] distance_metric=cosine
+      );
+    `)
+  } catch (error) {
+    vectorStoreReady = false
+    console.warn(
+      `[db] 向量表初始化失败，向量匹配不可用：${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+}
 db.exec(
   'CREATE INDEX IF NOT EXISTS idx_items_expires ON items(status, expires_at)'
 )
@@ -515,12 +562,17 @@ export function mapClaim(row: Row): Claim {
 }
 
 export function mapMatch(row: Row): Match {
+  const sources = parseArray(row.sources).filter(
+    (item): item is MatchSource =>
+      item === 'legacy' || item === 'semantic' || item === 'vector'
+  )
   return {
     id: String(row.id),
     itemId: String(row.item_id),
     targetId: String(row.target_id),
     score: asNumber(row.score),
     reasons: parseArray(row.reasons),
+    sources,
     createdAt: asNumber(row.created_at)
   }
 }

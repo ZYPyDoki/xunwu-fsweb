@@ -1,12 +1,19 @@
 /**
  * src/utils/matching.ts
- * 职责：匹配引擎管理端 API 封装（引擎切换、阈值、模型状态、预热、重算）。
+ * 职责：匹配引擎管理端 API 封装（三引擎开关与阈值、双模型状态、预热、重算）。
  */
 import { http } from '@/api/http'
 
-export type MatchEngineId = 'legacy' | 'semantic'
+export type MatchEngineId = 'legacy' | 'semantic' | 'vector'
 
-export interface EmbedderStatus {
+export interface EngineSetting {
+  enabled: boolean
+  threshold: number
+}
+
+export type EngineSettings = Record<MatchEngineId, EngineSetting>
+
+export interface ModelStatus {
   state: 'idle' | 'loading' | 'ready' | 'error'
   model: string
   modelDir: string
@@ -14,19 +21,22 @@ export interface EmbedderStatus {
   loadedAt: number | null
 }
 
+export interface ModelInfo {
+  status: ModelStatus
+  installed: boolean
+}
+
 export interface MatchingSettings {
-  engine: MatchEngineId
-  threshold: number
-  legacyThreshold: number
-  semanticThreshold: number
-  model: EmbedderStatus
-  modelInstalled: boolean
+  engines: EngineSettings
+  semanticModel: ModelInfo
+  vectorModel: ModelInfo
+  vectorStoreReady: boolean
 }
 
 export interface WarmupResult {
   ok: boolean
   message: string
-  model: EmbedderStatus
+  settings: MatchingSettings
 }
 
 export async function loadMatchingSettings(): Promise<MatchingSettings> {
@@ -34,18 +44,23 @@ export async function loadMatchingSettings(): Promise<MatchingSettings> {
 }
 
 export async function saveMatchingSettings(
-  engine: MatchEngineId,
-  threshold: number
+  engines: EngineSettings
 ): Promise<MatchingSettings> {
   const result = await http.put<{ ok: boolean; settings: MatchingSettings }>(
     '/matching/settings',
-    { engine, threshold }
+    { engines }
   )
   return result.settings
 }
 
-export async function warmupModel(): Promise<WarmupResult> {
-  return http.post<WarmupResult>('/matching/warmup', undefined, { silent: true })
+export async function warmupModel(
+  kind: 'semantic' | 'vector' | 'all' = 'all'
+): Promise<WarmupResult> {
+  return http.post<WarmupResult>(
+    '/matching/warmup',
+    { model: kind },
+    { silent: true }
+  )
 }
 
 export async function recomputeMatches(): Promise<{

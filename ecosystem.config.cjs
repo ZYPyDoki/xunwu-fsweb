@@ -14,8 +14,8 @@ module.exports = {
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
-      // 语义匹配模型（bge-base-zh-v1.5 ONNX）常驻约 300MB，需给推理留足内存余量
-      max_memory_restart: '850M',
+      // 语义模型（bge，约 300MB）+ 向量模型（Chinese-CLIP，约 400MB）同时常驻时约 810MB，需留足推理余量
+      max_memory_restart: '1300M',
       time: true,
       env: {
         NODE_ENV: 'production',

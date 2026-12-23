@@ -249,7 +249,12 @@ export async function computeSemanticMatches(
     const cosine = cosineSimilarity(base, targetVector)
     const result = scoreSemanticPair(item, target, cosine)
     if (result && result.score >= threshold) {
-      pairs.push({ item: target, score: result.score, reasons: result.reasons })
+      pairs.push({
+        item: target,
+        score: result.score,
+        reasons: result.reasons,
+        sources: ['semantic']
+      })
     }
   }
   pairs.sort((a, b) => b.score - a.score)

@@ -2,9 +2,9 @@
  * server/matching/types.ts
  * 匹配引擎公共类型与接口：新旧引擎都实现 MatchEngine，路由与策略层只依赖接口。
  */
-import type { LostItem } from '../../src/types'
+import type { LostItem, MatchSource } from '../../src/types'
 
-export type MatchEngineId = 'legacy' | 'semantic'
+export type MatchEngineId = MatchSource
 
 export interface ScoreResult {
   score: number
@@ -15,6 +15,8 @@ export interface MatchPair {
   item: LostItem
   score: number
   reasons: string[]
+  /** 命中的匹配引擎来源（语义 / 向量 / 旧版规则），合并后可能多个 */
+  sources?: MatchSource[]
 }
 
 export interface ComputeOptions {

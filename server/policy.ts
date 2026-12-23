@@ -7,7 +7,13 @@
  * 路由层只调用这里，不各自实现规则。
  */
 import db, { getSetting, mapItem, mapSubscription } from './db'
-import { clearMatches, computeMatchesFor, subscriptionHits } from './matching'
+import {
+  clearMatches,
+  computeMatchesFor,
+  matchSourceLabel,
+  removeItemVectors,
+  subscriptionHits
+} from './matching'
 import { pushNotification } from './notify'
 import type { ItemCategory, ItemStatus, ItemType, LostItem, User } from '../src/types'
 
@@ -109,6 +115,7 @@ export function sweepExpired(): ExpiredItem[] {
       update.run(row.id)
       const cancelled = cancelOpenClaims(row.id, '物品已超期下架，申请已取消')
       clearMatches(row.id)
+      removeItemVectors(row.id)
       const label = safeLabel({
         title: row.title,
         sensitive: Number(row.sensitive) === 1,
@@ -202,6 +209,17 @@ export function serializeItem(row: Record<string, unknown>, viewer?: User | null
   return item
 }
 
+/**
+ * 用户是否接受匹配推送：个人中心的「接收飞书私聊提醒」开关同时管控匹配推送通知，
+ * 关闭后不再产生任何 match 类型推送（含语义匹配 / 向量匹配命中与订阅命中）。
+ */
+function matchNotifyAllowed(userId: string): boolean {
+  const row = db
+    .prepare('SELECT notify_feishu FROM users WHERE id = ?')
+    .get(userId) as { notify_feishu: number } | undefined
+  return Boolean(row) && Number(row?.notify_feishu) !== 0
+}
+
 /** 发布 / 修改后重新匹配并通知命中方（订阅命中 + 既有物品被匹配） */
 export async function announceItem(itemId: string): Promise<void> {
   const row = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId) as
@@ -213,30 +231,37 @@ export async function announceItem(itemId: string): Promise<void> {
 
   const pairs = await computeMatchesFor(itemId)
   if (pairs.length > 0) {
-    // 新物品的发布者：合并成一条通知，避免逐条打扰
-    const lines = pairs
-      .slice(0, 3)
-      .map((pair) => `${safeLabel(pair.item)}（匹配度 ${pair.score}%）`)
-    const targetKey = pairs
-      .map((pair) => pair.item.id)
-      .sort()
-      .join(',')
-    pushNotification({
-      userId: item.publisherId,
-      type: 'match',
-      title: `你的${itemTypeText(item.type)}有 ${pairs.length} 条新的可能匹配`,
-      content: lines.join('；'),
-      itemId: item.id,
-      dedupeKey: `match:${item.id}:${targetKey}`
-    })
+    // 新物品的发布者：合并成一条通知，避免逐条打扰；每条标注命中来源（语义 / 向量 / 两者）
+    if (matchNotifyAllowed(item.publisherId)) {
+      const lines = pairs
+        .slice(0, 3)
+        .map(
+          (pair) =>
+            `${safeLabel(pair.item)}（匹配度 ${pair.score}%，${matchSourceLabel(pair.sources)}）`
+        )
+      const targetKey = pairs
+        .map((pair) => pair.item.id)
+        .sort()
+        .join(',')
+      pushNotification({
+        userId: item.publisherId,
+        type: 'match',
+        title: `你的${itemTypeText(item.type)}有 ${pairs.length} 条新的可能匹配`,
+        content: lines.join('；'),
+        itemId: item.id,
+        dedupeKey: `match:${item.id}:${targetKey}`
+      })
+    }
 
-    // 被匹配到的既有物品发布者：各自收到一条
+    // 被匹配到的既有物品发布者：各自收到一条，标题与内容均标注命中来源
     pairs.forEach((pair) => {
+      if (!matchNotifyAllowed(pair.item.publisherId)) return
+      const sourceLabel = matchSourceLabel(pair.sources)
       pushNotification({
         userId: pair.item.publisherId,
         type: 'match',
-        title: `你的${itemTypeText(pair.item.type)}有新的可能匹配`,
-        content: `${safeLabel(item)}（匹配度 ${pair.score}%）`,
+        title: `你的${itemTypeText(pair.item.type)}有新的可能匹配（${sourceLabel}）`,
+        content: `${safeLabel(item)}（匹配度 ${pair.score}%，命中来源：${sourceLabel}）`,
         itemId: pair.item.id,
         dedupeKey: `match:${pair.item.id}:${item.id}`
       })
@@ -250,6 +275,7 @@ export async function announceItem(itemId: string): Promise<void> {
   subs.map(mapSubscription).forEach((sub) => {
     if (sub.userId === item.publisherId) return
     if (!subscriptionHits(sub, item)) return
+    if (!matchNotifyAllowed(sub.userId)) return
     pushNotification({
       userId: sub.userId,
       type: 'match',

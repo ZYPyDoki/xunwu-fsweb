@@ -14,7 +14,7 @@ import { Router } from 'express'
 import db, { generateId, mapClaim, writeLog } from '../db'
 import { requireAdmin, requireAuth } from '../auth'
 import { currentUser, findItem, forbidden, paging, parseBody, zod } from '../http'
-import { clearMatches } from '../matching'
+import { clearMatches, removeItemVectors } from '../matching'
 import { pushNotification } from '../notify'
 import { runExpiry, safeLabel } from '../policy'
 
@@ -218,8 +218,9 @@ router.patch('/claims/:id/review', requireAuth, (req, res) => {
         claimantId,
         itemId
       )
-      // 已锁定认领，清理匹配关系，不再参与后续匹配
+      // 已锁定认领，清理匹配关系与向量，不再参与后续匹配
       clearMatches(itemId)
+      removeItemVectors(itemId)
     })()
 
     pushNotification({
@@ -316,6 +317,7 @@ router.post('/claims/:id/return', requireAuth, (req, res) => {
     ).run(now, req.params.id)
     db.prepare(`UPDATE items SET status = 'archived', archived_at = ? WHERE id = ?`).run(now, itemId)
     db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(itemId, itemId)
+    removeItemVectors(itemId)
   })()
 
   pushNotification({

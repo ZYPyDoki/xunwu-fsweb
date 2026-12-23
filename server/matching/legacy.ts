@@ -102,7 +102,12 @@ export async function computeLegacyMatches(
   for (const target of loadCandidates(item)) {
     const result = scorePair(item, target)
     if (result && result.score >= threshold) {
-      pairs.push({ item: target, score: result.score, reasons: result.reasons })
+      pairs.push({
+        item: target,
+        score: result.score,
+        reasons: result.reasons,
+        sources: ['legacy']
+      })
     }
   }
   pairs.sort((a, b) => b.score - a.score)

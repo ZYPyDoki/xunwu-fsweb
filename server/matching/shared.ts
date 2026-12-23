@@ -4,7 +4,7 @@
  * 不包含任何具体打分逻辑（旧版在 legacy.ts，语义版在 semantic.ts）。
  */
 import db, { generateId, mapItem } from '../db'
-import type { LostItem, Subscription } from '../../src/types'
+import type { LostItem, MatchSource, Subscription } from '../../src/types'
 import type { MatchPair } from './types'
 
 const DAY = 86_400_000
@@ -106,8 +106,8 @@ export function replaceMatches(itemId: string, pairs: MatchPair[]): void {
   clearMatches(itemId)
   const top = pairs.slice(0, 5)
   const insert = db.prepare(
-    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, sources, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
   const now = Date.now()
   db.transaction(() => {
@@ -118,6 +118,7 @@ export function replaceMatches(itemId: string, pairs: MatchPair[]): void {
         pair.item.id,
         Math.round(pair.score),
         JSON.stringify(pair.reasons),
+        JSON.stringify(pair.sources ?? []),
         now
       )
     })
@@ -126,11 +127,17 @@ export function replaceMatches(itemId: string, pairs: MatchPair[]): void {
 
 /** 全量写入匹配结果（先清空整表，供管理员全量重算使用，避免逐条清理丢失双向匹配） */
 export function replaceAllMatches(
-  records: { itemId: string; targetId: string; score: number; reasons: string[] }[]
+  records: {
+    itemId: string
+    targetId: string
+    score: number
+    reasons: string[]
+    sources?: MatchSource[]
+  }[]
 ): void {
   const insert = db.prepare(
-    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, sources, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
   const now = Date.now()
   db.transaction(() => {
@@ -142,6 +149,7 @@ export function replaceAllMatches(
         record.targetId,
         Math.round(record.score),
         JSON.stringify(record.reasons),
+        JSON.stringify(record.sources ?? []),
         now
       )
     })
@@ -153,11 +161,12 @@ export function matchesOf(itemId: string): {
   matchId: string
   score: number
   reasons: string[]
+  sources: MatchSource[]
   item: LostItem
 }[] {
   const rows = db
     .prepare(
-      `SELECT m.id AS match_id, m.score, m.reasons, m.item_id, m.target_id
+      `SELECT m.id AS match_id, m.score, m.reasons, m.sources, m.item_id, m.target_id
        FROM matches m
        WHERE m.item_id = ? OR m.target_id = ?
        ORDER BY m.score DESC`
@@ -168,6 +177,7 @@ export function matchesOf(itemId: string): {
     matchId: string
     score: number
     reasons: string[]
+    sources: MatchSource[]
     item: LostItem
   }[] = []
   for (const row of rows) {
@@ -188,10 +198,23 @@ export function matchesOf(itemId: string): {
     } catch {
       reasons = []
     }
+    let sources: MatchSource[] = []
+    try {
+      const parsed = JSON.parse(String(row.sources || '[]')) as unknown
+      if (Array.isArray(parsed)) {
+        sources = parsed.filter(
+          (s): s is MatchSource =>
+            s === 'legacy' || s === 'semantic' || s === 'vector'
+        )
+      }
+    } catch {
+      sources = []
+    }
     result.push({
       matchId: String(row.match_id),
       score: Number(row.score),
       reasons,
+      sources,
       item
     })
   }

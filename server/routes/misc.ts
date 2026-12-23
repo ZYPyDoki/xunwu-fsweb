@@ -21,7 +21,7 @@ import {
   matchingSettings,
   recomputeAllMatches,
   saveMatchingSettings,
-  warmupSemanticModel
+  warmupMatchingModel
 } from '../matching'
 import { currentUser, parseBody } from '../http'
 
@@ -71,31 +71,45 @@ router.put('/policy/settings', requireAdmin, (req, res) => {
 
 /* ------------------------------ 匹配引擎 ------------------------------ */
 
-/** 当前匹配引擎、阈值与语义模型状态（管理员） */
+const engineSettingSchema = z.object({
+  enabled: z.boolean(),
+  threshold: z.number().int().min(30).max(100)
+})
+
+/** 各匹配引擎开关、阈值与语义 / 向量模型状态（管理员） */
 router.get('/matching/settings', requireAdmin, (_req, res) => {
   res.json(matchingSettings())
 })
 
-/** 切换匹配引擎 / 调整阈值（旧版规则匹配 / 新版语义匹配） */
+/** 保存三个独立引擎的开关与阈值（旧版规则 / 语义匹配 / 向量匹配，可任意组合） */
 router.put('/matching/settings', requireAdmin, (req, res) => {
   const data = parseBody(
     z.object({
-      engine: z.enum(['legacy', 'semantic']),
-      threshold: z.number().int().min(30).max(100)
+      engines: z.object({
+        legacy: engineSettingSchema,
+        semantic: engineSettingSchema,
+        vector: engineSettingSchema
+      })
     }),
     req,
     res
   )
   if (!data) return
-  res.json({ ok: true, settings: saveMatchingSettings(data.engine, data.threshold) })
+  res.json({ ok: true, settings: saveMatchingSettings(data.engines) })
 })
 
-/** 预热语义模型（加载 bge-base-zh-v1.5，不阻塞保存设置） */
-router.post('/matching/warmup', requireAdmin, async (_req, res) => {
-  res.json(await warmupSemanticModel())
+/** 预热指定模型：semantic（bge）/ vector（Chinese-CLIP）/ all */
+router.post('/matching/warmup', requireAdmin, async (req, res) => {
+  const data = parseBody(
+    z.object({ model: z.enum(['semantic', 'vector', 'all']).default('all') }),
+    req,
+    res
+  )
+  if (!data) return
+  res.json(await warmupMatchingModel(data.model ?? 'all'))
 })
 
-/** 按当前引擎重算全部进行中物品的匹配（不发送通知） */
+/** 按当前开启的引擎重算全部进行中物品的匹配（不发送通知） */
 router.post('/matching/recompute', requireAdmin, async (_req, res) => {
   const result = await recomputeAllMatches()
   res.json({ ok: true, ...result })

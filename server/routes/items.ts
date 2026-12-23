@@ -15,7 +15,7 @@ import {
   text,
   zod
 } from '../http'
-import { matchesOf } from '../matching'
+import { matchesOf, removeItemVectors } from '../matching'
 import { pushNotification } from '../notify'
 import {
   announceItem,
@@ -163,6 +163,7 @@ router.get('/items/:id/matches', requireAuth, (req, res) => {
       matchId: entry.matchId,
       score: entry.score,
       reasons: entry.reasons,
+      sources: entry.sources,
       item: serializeItem(other, req.user)
     }
   })
@@ -373,6 +374,7 @@ router.delete('/items/:id', requireAuth, (req, res) => {
       req.params.id
     )
     db.prepare('DELETE FROM item_embeddings WHERE item_id = ?').run(req.params.id)
+    removeItemVectors(req.params.id)
   })()
   if (isAdmin(req)) {
     writeLog({
@@ -449,6 +451,7 @@ router.patch('/items/:id/status', requireAuth, async (req, res) => {
         req.params.id,
         req.params.id
       )
+      removeItemVectors(req.params.id)
     })()
     const label = safeLabel({
       title: String(row.title),
@@ -517,6 +520,7 @@ router.post('/items/batch-status', requireAdmin, async (req, res) => {
           cancelOpenClaims(id, '物品已下架，申请已取消')
         )
         db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(id, id)
+        removeItemVectors(id)
       } else {
         update.run(expireAtFromNow(), id)
         cancelled = cancelled.concat(
@@ -560,6 +564,7 @@ router.post('/items/batch-delete', requireAdmin, (req, res) => {
       removeClaims.run(id)
       removeMatches.run(id, id)
       removeEmbeddings.run(id)
+      removeItemVectors(id)
     })
   )()
   writeLog({

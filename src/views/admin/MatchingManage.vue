@@ -1,7 +1,8 @@
 <!--
   src/views/admin/MatchingManage.vue
-  职责：后台「匹配引擎」管理 —— 切换旧版规则匹配 / 新版语义匹配（bge-base-zh-v1.5）、
-        调整匹配阈值、查看语义模型状态并预热、按当前引擎重算全部匹配。
+  职责：后台「匹配引擎」管理 —— 旧版规则匹配 / 语义匹配（bge-base-zh-v1.5）/
+        向量匹配（Chinese-CLIP ViT-B-16 + sqlite-vec）三个独立引擎的开关与阈值、
+        双模型状态查看与预热、按当前引擎重算全部匹配。
   依赖工具：@/utils/matching（匹配设置 / 模型状态 API）
   注册：在 src/router/index.ts 注册 { path: '/admin/matching', name: 'admin-matching' }。
 -->
@@ -12,36 +13,36 @@
         <div>
           <h2 class="page-title">匹配引擎</h2>
           <p class="page-desc">
-            选择失物 / 招领的自动匹配方式；综合得分超过阈值才会生成匹配并通知双方
+            三个独立引擎可任意组合开启；命中来源会在匹配结果与通知中标注（语义匹配 / 向量匹配 / 两者同时命中）
           </p>
         </div>
         <a-button :loading="loading" @click="load">刷新状态</a-button>
       </div>
 
       <a-alert type="info" class="tip">
-        旧版规则匹配：分类 + 特征词 + 地点 + 时间打分；新版语义匹配：用
-        bge-base-zh-v1.5 计算描述文本余弦相似度，再叠加名称、地点、时间、类别规则。
-        地点 / 时间相似度较低时权重自动衰减，避免记错时间或地点表达不准影响真实匹配。
+        旧版规则匹配：分类 + 特征词 + 地点 + 时间打分；语义匹配：用 bge-base-zh-v1.5
+        计算描述文本余弦相似度，再叠加名称、地点、时间、类别规则；向量匹配：用 Chinese-CLIP
+        （ViT-B-16）把「名称 + 描述」与图片编码到同一 512 维向量空间，经 sqlite-vec
+        存储并计算余弦相似度，支持图文跨模态匹配，作为语义匹配的补充配合功能。
+        每个引擎独立开关与阈值，命中结果自动合并去重。
       </a-alert>
 
       <a-form :model="form" layout="vertical" class="matching-form">
-        <a-form-item label="匹配引擎">
-          <a-radio-group
-            v-model="form.engine"
-            type="button"
-            @change="onEngineChange"
-          >
-            <a-radio value="legacy">旧版规则匹配</a-radio>
-            <a-radio value="semantic">新版语义匹配（bge-base-zh-v1.5）</a-radio>
-          </a-radio-group>
-        </a-form-item>
-
-        <a-form-item
-          :label="`匹配阈值（${form.engine === 'legacy' ? '旧版' : '语义版'}，30-100，超过阈值才匹配并推送）`"
-        >
-          <a-input-number v-model="form.threshold" :min="30" :max="100" />
-          <span class="unit">%</span>
-        </a-form-item>
+        <div v-for="engine in engineRows" :key="engine.id" class="engine-row">
+          <div class="engine-head">
+            <div class="engine-info">
+              <div class="engine-name">{{ engine.title }}</div>
+              <div class="engine-desc">{{ engine.desc }}</div>
+            </div>
+            <a-switch v-model="form[engine.id].enabled" />
+          </div>
+          <div class="engine-threshold">
+            <span class="threshold-label">匹配阈值</span>
+            <a-input-number v-model="form[engine.id].threshold" :min="30" :max="100" />
+            <span class="unit">%</span>
+            <span class="threshold-hint">超过阈值才生成匹配并推送（30-100）</span>
+          </div>
+        </div>
 
         <div class="form-actions">
           <a-button type="primary" :loading="saving" @click="onSave">保存设置</a-button>
@@ -53,100 +54,177 @@
 
       <a-divider />
 
-      <!-- 语义模型状态 -->
-      <div v-if="form.engine === 'semantic'" class="model-panel">
-        <div class="model-head">
-          <span class="model-title">语义模型</span>
-          <a-tag :color="modelTag.color">{{ modelTag.text }}</a-tag>
+      <div class="model-list">
+        <!-- 语义模型状态 -->
+        <div class="model-panel">
+          <div class="model-head">
+            <span class="model-title">语义模型（bge-base-zh-v1.5）</span>
+            <a-tag :color="stateTag(settings?.semanticModel.status.state).color">
+              {{ stateTag(settings?.semanticModel.status.state).text }}
+            </a-tag>
+          </div>
+          <div class="model-grid">
+            <span class="model-label">模型</span>
+            <span>{{ settings?.semanticModel.status.model || 'bge-base-zh-v1.5' }}</span>
+            <span class="model-label">状态</span>
+            <span>{{ stateText(settings?.semanticModel.status) }}</span>
+            <span class="model-label">目录</span>
+            <span class="model-path">{{ settings?.semanticModel.status.modelDir || '-' }}</span>
+          </div>
+          <a-alert
+            v-if="settings && !settings.semanticModel.installed"
+            type="warning"
+            class="model-alert"
+          >
+            语义模型文件未安装，请在服务端执行 npm run model:download；未安装时语义匹配会自动跳过。
+          </a-alert>
+          <a-alert
+            v-else-if="settings?.semanticModel.status.state === 'error'"
+            type="error"
+            class="model-alert"
+          >
+            {{ settings.semanticModel.status.error || '语义模型加载失败' }}
+          </a-alert>
+          <a-button
+            v-if="settings?.semanticModel.status.state !== 'ready'"
+            :loading="warming === 'semantic'"
+            :disabled="!settings?.semanticModel.installed"
+            @click="onWarmup('semantic')"
+          >
+            加载语义模型
+          </a-button>
         </div>
-        <div class="model-grid">
-          <span class="model-label">模型</span>
-          <span>{{ settings?.model.model || 'bge-base-zh-v1.5' }}</span>
-          <span class="model-label">状态</span>
-          <span>{{ modelStatusText }}</span>
-          <span class="model-label">目录</span>
-          <span class="model-path">{{ settings?.model.modelDir || '-' }}</span>
+
+        <!-- 向量模型状态 -->
+        <div class="model-panel">
+          <div class="model-head">
+            <span class="model-title">向量模型（Chinese-CLIP ViT-B-16）</span>
+            <a-tag :color="stateTag(settings?.vectorModel.status.state).color">
+              {{ stateTag(settings?.vectorModel.status.state).text }}
+            </a-tag>
+          </div>
+          <div class="model-grid">
+            <span class="model-label">模型</span>
+            <span>{{ settings?.vectorModel.status.model || 'chinese-clip-vit-base-patch16' }}</span>
+            <span class="model-label">状态</span>
+            <span>{{ stateText(settings?.vectorModel.status) }}</span>
+            <span class="model-label">向量库</span>
+            <span>{{ settings?.vectorStoreReady ? 'sqlite-vec 已就绪' : 'sqlite-vec 不可用' }}</span>
+            <span class="model-label">目录</span>
+            <span class="model-path">{{ settings?.vectorModel.status.modelDir || '-' }}</span>
+          </div>
+          <a-alert v-if="settings && !settings.vectorStoreReady" type="error" class="model-alert">
+            sqlite-vec 向量扩展未加载，向量匹配不可用，请检查服务端依赖与运行环境。
+          </a-alert>
+          <a-alert
+            v-else-if="settings && !settings.vectorModel.installed"
+            type="warning"
+            class="model-alert"
+          >
+            向量模型文件未安装，请在服务端执行 npm run model:download；未安装时向量匹配会自动跳过。
+          </a-alert>
+          <a-alert
+            v-else-if="settings?.vectorModel.status.state === 'error'"
+            type="error"
+            class="model-alert"
+          >
+            {{ settings.vectorModel.status.error || '向量模型加载失败' }}
+          </a-alert>
+          <a-button
+            v-if="settings?.vectorModel.status.state !== 'ready'"
+            :loading="warming === 'vector'"
+            :disabled="!settings?.vectorStoreReady || !settings?.vectorModel.installed"
+            @click="onWarmup('vector')"
+          >
+            加载向量模型
+          </a-button>
         </div>
-        <a-alert
-          v-if="settings && !settings.modelInstalled"
-          type="warning"
-          class="model-alert"
-        >
-          语义模型文件未安装，请在服务端执行 npm run model:download；未安装时语义匹配会自动回退旧版规则匹配。
-        </a-alert>
-        <a-alert
-          v-else-if="settings?.model.state === 'error'"
-          type="error"
-          class="model-alert"
-        >
-          {{ settings.model.error || '语义模型加载失败' }}
-        </a-alert>
-        <a-button
-          v-if="settings?.model.state !== 'ready'"
-          :loading="warming"
-          @click="onWarmup"
-        >
-          加载模型
-        </a-button>
       </div>
     </a-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Message, Modal } from '@arco-design/web-vue'
 import {
   loadMatchingSettings,
   recomputeMatches,
   saveMatchingSettings,
   warmupModel,
+  type EngineSettings,
+  type MatchEngineId,
   type MatchingSettings,
-  type MatchEngineId
+  type ModelStatus
 } from '@/utils/matching'
+
+const ENGINE_IDS: MatchEngineId[] = ['legacy', 'semantic', 'vector']
+
+const engineRows: { id: MatchEngineId; title: string; desc: string }[] = [
+  {
+    id: 'legacy',
+    title: '旧版规则匹配',
+    desc: '分类 + 特征词 + 地点 + 时间打分，作为兜底规则引擎'
+  },
+  {
+    id: 'semantic',
+    title: '语义匹配（bge-base-zh-v1.5）',
+    desc: '描述文本语义相似度 + 名称 / 地点 / 时间 / 类别规则，地点时间低相似度自动降权'
+  },
+  {
+    id: 'vector',
+    title: '向量匹配（Chinese-CLIP + sqlite-vec）',
+    desc: '名称、描述与图片转为 512 维向量并检索相似度，支持图文跨模态，作为语义匹配的补充'
+  }
+]
 
 const loading = ref(false)
 const saving = ref(false)
-const warming = ref(false)
+const warming = ref<'' | 'semantic' | 'vector'>('')
 const recomputing = ref(false)
 const settings = ref<MatchingSettings | null>(null)
 
-const form = reactive({
-  engine: 'semantic' as MatchEngineId,
-  threshold: 60
+const form = reactive<EngineSettings>({
+  legacy: { enabled: false, threshold: 65 },
+  semantic: { enabled: true, threshold: 60 },
+  vector: { enabled: false, threshold: 60 }
 })
 
 let pollTimer: number | undefined
 
-const modelTag = computed(() => {
-  const state = settings.value?.model.state ?? 'idle'
+function stateTag(state: ModelStatus['state'] = 'idle'): { color: string; text: string } {
   if (state === 'ready') return { color: 'green', text: '已加载' }
   if (state === 'loading') return { color: 'orange', text: '加载中' }
   if (state === 'error') return { color: 'red', text: '加载失败' }
   return { color: 'gray', text: '未加载' }
-})
+}
 
-const modelStatusText = computed(() => {
-  const state = settings.value?.model.state ?? 'idle'
-  if (state === 'ready') {
-    const at = settings.value?.model.loadedAt
-    return at ? `已加载（${new Date(at).toLocaleTimeString('zh-CN', { hour12: false })}）` : '已加载'
+function stateText(status?: ModelStatus): string {
+  if (!status) return '未加载'
+  if (status.state === 'ready') {
+    return status.loadedAt
+      ? `已加载（${new Date(status.loadedAt).toLocaleTimeString('zh-CN', { hour12: false })}）`
+      : '已加载'
   }
-  if (state === 'loading') return '加载中，请稍候…'
-  if (state === 'error') return '加载失败，请查看下方错误信息'
-  return '未加载（首次匹配或点击「加载模型」时自动加载）'
-})
+  if (status.state === 'loading') return '加载中，请稍候…'
+  if (status.state === 'error') return '加载失败，请查看下方错误信息'
+  return '未加载（首次匹配或点击「加载」时自动加载）'
+}
 
 function applySettings(value: MatchingSettings): void {
   settings.value = value
-  form.engine = value.engine
-  form.threshold = value.threshold
+  for (const id of ENGINE_IDS) {
+    form[id].enabled = value.engines[id].enabled
+    form[id].threshold = value.engines[id].threshold
+  }
   syncPolling()
 }
 
 function syncPolling(): void {
   window.clearTimeout(pollTimer)
-  if (settings.value?.model.state === 'loading') {
+  const semantic = settings.value?.semanticModel.status.state
+  const vector = settings.value?.vectorModel.status.state
+  if (semantic === 'loading' || vector === 'loading') {
     pollTimer = window.setTimeout(() => void refreshStatus(), 2000)
   }
 }
@@ -173,18 +251,15 @@ async function refreshStatus(): Promise<void> {
 onMounted(load)
 onBeforeUnmount(() => window.clearTimeout(pollTimer))
 
-function onEngineChange(): void {
-  if (!settings.value) return
-  form.threshold =
-    form.engine === 'legacy'
-      ? settings.value.legacyThreshold
-      : settings.value.semanticThreshold
-}
-
 async function onSave(): Promise<void> {
   saving.value = true
   try {
-    const next = await saveMatchingSettings(form.engine, form.threshold)
+    const payload: EngineSettings = {
+      legacy: { ...form.legacy },
+      semantic: { ...form.semantic },
+      vector: { ...form.vector }
+    }
+    const next = await saveMatchingSettings(payload)
     applySettings(next)
     Message.success('匹配引擎设置已保存')
   } finally {
@@ -192,25 +267,26 @@ async function onSave(): Promise<void> {
   }
 }
 
-async function onWarmup(): Promise<void> {
-  warming.value = true
+async function onWarmup(kind: 'semantic' | 'vector'): Promise<void> {
+  warming.value = kind
   try {
-    const result = await warmupModel()
+    const result = await warmupModel(kind)
     if (result.ok) {
-      Message.success('语义模型已加载')
+      Message.success(result.message || '模型已加载')
+      applySettings(result.settings)
     } else {
-      Message.error(result.message || '语义模型加载失败')
+      Message.error(result.message || '模型加载失败')
+      await refreshStatus()
     }
-    await refreshStatus()
   } finally {
-    warming.value = false
+    warming.value = ''
   }
 }
 
 function onRecompute(): void {
   Modal.confirm({
     title: '重算全部匹配',
-    content: '将按当前引擎重新计算所有进行中物品的匹配结果（不会发送通知），确定继续吗？',
+    content: '将按当前开启的引擎重新计算所有进行中物品的匹配结果（不会发送通知），确定继续吗？',
     okText: '开始重算',
     cancelText: '取消',
     onOk: async () => {
@@ -258,11 +334,63 @@ function onRecompute(): void {
 }
 
 .matching-form {
-  max-width: 640px;
+  max-width: 720px;
+}
+
+.engine-row {
+  padding: 14px 0;
+  border-top: 1px solid var(--color-border-2);
+
+  &:first-child {
+    border-top: none;
+    padding-top: 0;
+  }
+}
+
+.engine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.engine-info {
+  min-width: 0;
+}
+
+.engine-name {
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 600;
+  color: @text-primary;
+}
+
+.engine-desc {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 20px;
+  color: @text-tertiary;
+}
+
+.engine-threshold {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.threshold-label {
+  font-size: 13px;
+  color: @text-secondary;
+}
+
+.threshold-hint {
+  font-size: 12px;
+  color: @text-tertiary;
 }
 
 .unit {
-  margin-left: 8px;
   font-size: 14px;
   color: @text-secondary;
 }
@@ -270,11 +398,19 @@ function onRecompute(): void {
 .form-actions {
   display: flex;
   gap: 12px;
-  margin-top: 8px;
+  margin-top: 12px;
+}
+
+.model-list {
+  max-width: 760px;
 }
 
 .model-panel {
-  max-width: 720px;
+  max-width: 760px;
+
+  & + .model-panel {
+    margin-top: 24px;
+  }
 }
 
 .model-head {

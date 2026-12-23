@@ -138,6 +138,9 @@ export interface Claim {
 
 /* ===================== 自动匹配 ===================== */
 
+/** 匹配来源：旧版规则 / 语义匹配（bge） / 向量匹配（Chinese-CLIP） */
+export type MatchSource = 'legacy' | 'semantic' | 'vector'
+
 export interface Match {
   id: string
   /** 较新的一条物品 */
@@ -148,6 +151,8 @@ export interface Match {
   score: number
   /** 命中原因，如「同分类：电子」「时间相近：相差 1 天」 */
   reasons: string[]
+  /** 命中引擎来源，可同时包含 semantic 与 vector */
+  sources?: MatchSource[]
   createdAt: number
 }
 
@@ -156,6 +161,7 @@ export interface MatchCandidate {
   matchId: string
   score: number
   reasons: string[]
+  sources?: MatchSource[]
   item: LostItem
 }
 

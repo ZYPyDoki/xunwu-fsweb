@@ -95,6 +95,9 @@
               <span class="match-meta">
                 {{ entry.item.type === 'lost' ? '寻物启事' : '招领信息' }} ·
                 {{ entry.item.location }} · 匹配度 {{ entry.score }}%
+                <template v-if="entry.sources?.length">
+                  · 命中来源：{{ entry.sources.map(matchSourceText).join(' + ') }}
+                </template>
               </span>
               <span class="match-reasons">{{ entry.reasons.join(' · ') }}</span>
             </div>
@@ -272,7 +275,7 @@ import {
 } from '@/utils/item'
 import { formatFullTime } from '@/utils/news'
 import { isFeishuContainer } from '@/utils/feishu-auth'
-import type { Claim, LostItem, MatchCandidate } from '@/types'
+import type { Claim, LostItem, MatchCandidate, MatchSource } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -287,6 +290,16 @@ const item = ref<LostItem | null>(null)
 const matches = ref<MatchCandidate[]>([])
 const claims = ref<Claim[]>([])
 const myClaim = ref<Claim | null>(null)
+
+/** 匹配命中来源标注：语义匹配 / 向量匹配 / 两者同时命中 */
+const MATCH_SOURCE_TEXT: Record<MatchSource, string> = {
+  legacy: '旧版规则',
+  semantic: '语义匹配',
+  vector: '向量匹配'
+}
+function matchSourceText(source: MatchSource): string {
+  return MATCH_SOURCE_TEXT[source] ?? source
+}
 
 // 断点对齐飞书响应式规范：XS < 600px（避开 DefaultLayout 底部导航）
 const { smaller } = useBreakpoints({ mobile: 600, pad: 1024 })
