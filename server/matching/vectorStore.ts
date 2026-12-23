@@ -13,6 +13,7 @@ import {
   embedClipItem,
   type ClipEmbedding
 } from './clip'
+import { itemText } from './shared'
 
 export interface StoredVectors {
   textVector: number[] | null
@@ -25,14 +26,18 @@ export interface VecHit {
   distance: number
 }
 
-export function vectorText(item: Pick<LostItem, 'title' | 'description'>): string {
-  const title = (item.title || '').trim()
-  const description = (item.description || '').trim()
-  return description ? `${title}。${description}` : title
-}
-
 function hash(value: string): string {
   return crypto.createHash('sha1').update(`${CLIP_MODEL_ID}\n${value}`).digest('hex')
+}
+
+/** 文本 / 图片 hash：分类或类型变化也会触发重新向量化 */
+function hashesFor(item: LostItem): { text: string; textHash: string; imageHash: string } {
+  const text = itemText(item)
+  return {
+    text,
+    textHash: hash(`${item.category}\n${item.type}\n${text}`),
+    imageHash: item.image ? hash(`${item.category}\n${item.type}\n${item.image}`) : ''
+  }
 }
 
 function readMeta(itemId: string): {
@@ -83,9 +88,7 @@ function saveVectors(item: LostItem, embedding: ClipEmbedding): void {
        updated_at = excluded.updated_at`
   )
   const now = Date.now()
-  const text = vectorText(item)
-  const textHash = hash(`${item.category}\n${item.type}\n${text}`)
-  const imageHash = item.image ? hash(`${item.category}\n${item.type}\n${item.image}`) : ''
+  const { textHash, imageHash } = hashesFor(item)
   db.transaction(() => {
     deleteRows.run(item.id)
     insertRow.run(
@@ -115,9 +118,7 @@ export async function ensureItemVectors(item: LostItem): Promise<StoredVectors> 
   if (!VECTOR_STORE_READY) {
     throw new Error('sqlite-vec 扩展未加载，向量匹配不可用')
   }
-  const text = vectorText(item)
-  const textHash = hash(`${item.category}\n${item.type}\n${text}`)
-  const imageHash = item.image ? hash(`${item.category}\n${item.type}\n${item.image}`) : ''
+  const { text, textHash, imageHash } = hashesFor(item)
   const meta = readMeta(item.id)
   if (
     meta &&

@@ -17,6 +17,7 @@ import type { LostItem } from '../../src/types'
 import { MATCH_MODEL_ID, cosineSimilarity, embedTexts } from './embedder'
 import {
   clearMatches,
+  itemText,
   loadActiveItem,
   loadCandidates,
   replaceMatches,
@@ -44,13 +45,6 @@ const STRONG_NAME = 0.75
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
-}
-
-/** 参与向量化的文本：标题 + 公开描述（隐藏特征 secret 不参与） */
-export function semanticText(item: Pick<LostItem, 'title' | 'description'>): string {
-  const title = (item.title || '').trim()
-  const description = (item.description || '').trim()
-  return description ? `${title}。${description}` : title
 }
 
 /** 名称相似度：完全一致 / 包含关系 / 词重叠（Dice） */
@@ -200,7 +194,7 @@ async function vectorsFor(items: LostItem[]): Promise<Map<string, number[]>> {
   const result = new Map<string, number[]>()
   const missing: { item: LostItem; text: string; hash: string }[] = []
   for (const item of items) {
-    const text = semanticText(item)
+    const text = itemText(item)
     const hash = hashText(text)
     const cached = readCachedVector(item.id, hash)
     if (cached) {

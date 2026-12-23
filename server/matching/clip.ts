@@ -8,27 +8,23 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { MODEL_DIR, UPLOAD_DIR } from '../config'
+import { UPLOAD_DIR } from '../config'
+import {
+  createModelRuntime,
+  importTransformers,
+  type ModelStatus
+} from './modelRuntime'
 
 export const CLIP_MODEL_ID = 'chinese-clip-vit-base-patch16'
 export const CLIP_DIM = 512
 
-export type ClipModelState = 'idle' | 'loading' | 'ready' | 'error'
-
-export interface ClipModelStatus {
-  state: ClipModelState
-  model: string
-  modelDir: string
-  error: string
-  loadedAt: number | null
-}
+export type ClipModelState = ModelStatus['state']
+export type ClipModelStatus = ModelStatus
 
 export interface ClipEmbedding {
   textVector: number[]
   imageVector: number[] | null
 }
-
-const modelPath = path.join(MODEL_DIR, CLIP_MODEL_ID)
 
 type TokenizerLike = (
   texts: string[],
@@ -50,55 +46,18 @@ interface ClipRuntime {
   blankPixelValues: unknown
 }
 
-let runtimePromise: Promise<ClipRuntime> | null = null
-let status: ClipModelStatus = {
-  state: 'idle',
-  model: CLIP_MODEL_ID,
-  modelDir: modelPath,
-  error: '',
-  loadedAt: null
-}
-
-export function clipModelStatus(): ClipModelStatus {
-  return { ...status }
-}
-
-/** 模型文件是否齐全 */
-export function clipModelInstalled(): boolean {
-  const required = [
+const modelRuntime = createModelRuntime<ClipRuntime>({
+  modelId: CLIP_MODEL_ID,
+  title: 'Chinese-CLIP 模型',
+  requiredFiles: [
     'config.json',
     'preprocessor_config.json',
     'tokenizer.json',
     'tokenizer_config.json',
     path.join('onnx', 'model_quantized.onnx')
-  ]
-  return required.every((file) => fs.existsSync(path.join(modelPath, file)))
-}
-
-function normalizeVector(vector: number[]): number[] {
-  let norm = 0
-  for (const value of vector) norm += value * value
-  norm = Math.sqrt(norm)
-  if (!norm) return vector
-  return vector.map((value) => value / norm)
-}
-
-/** 懒加载 Chinese-CLIP 运行环境（tokenizer / 图像 processor / ONNX 模型） */
-export async function loadClip(): Promise<ClipRuntime> {
-  if (runtimePromise) return runtimePromise
-  if (!clipModelInstalled()) {
-    const message = `未找到 Chinese-CLIP 模型文件（${modelPath}），请先在服务端执行 npm run model:download`
-    status = { ...status, state: 'error', error: message, loadedAt: null }
-    throw new Error(message)
-  }
-  status = { ...status, state: 'loading', error: '', loadedAt: null }
-  runtimePromise = (async () => {
-    const mod = await import('@huggingface/transformers')
-    const env = mod.env as unknown as Record<string, unknown>
-    env.localModelPath = MODEL_DIR
-    env.allowRemoteModels = false
-    env.allowLocalModels = true
-
+  ],
+  async load() {
+    const mod = await importTransformers()
     const tokenizer = (await mod.AutoTokenizer.from_pretrained(
       CLIP_MODEL_ID
     )) as unknown as TokenizerLike
@@ -118,14 +77,13 @@ export async function loadClip(): Promise<ClipRuntime> {
     })
       .jpeg()
       .toBuffer()
-    const blankRaw = await RawImage.fromBlob(new Blob([new Uint8Array(blankBuffer)], { type: 'image/jpeg' }))
+    const blankRaw = await RawImage.fromBlob(
+      new Blob([new Uint8Array(blankBuffer)], { type: 'image/jpeg' })
+    )
     const processedBlank = await processor(blankRaw)
     if (!processedBlank.pixel_values) {
       throw new Error('Chinese-CLIP 图像预处理失败')
     }
-
-    status = { ...status, state: 'ready', error: '', loadedAt: Date.now() }
-    console.log(`[matching] 向量模型已加载：${CLIP_MODEL_ID}`)
     return {
       tokenizer,
       processor,
@@ -133,17 +91,29 @@ export async function loadClip(): Promise<ClipRuntime> {
       RawImage,
       blankPixelValues: processedBlank.pixel_values
     }
-  })()
-  runtimePromise.catch((error) => {
-    runtimePromise = null
-    status = {
-      ...status,
-      state: 'error',
-      error: error instanceof Error ? error.message : String(error),
-      loadedAt: null
-    }
-  })
-  return runtimePromise
+  }
+})
+
+export function clipModelStatus(): ClipModelStatus {
+  return modelRuntime.status()
+}
+
+/** 模型文件是否齐全 */
+export function clipModelInstalled(): boolean {
+  return modelRuntime.installed()
+}
+
+/** 懒加载 Chinese-CLIP 运行环境（tokenizer / 图像 processor / ONNX 模型） */
+export function loadClip(): Promise<ClipRuntime> {
+  return modelRuntime.load()
+}
+
+function normalizeVector(vector: number[]): number[] {
+  let norm = 0
+  for (const value of vector) norm += value * value
+  norm = Math.sqrt(norm)
+  if (!norm) return vector
+  return vector.map((value) => value / norm)
 }
 
 /** 读取物品图片字节：仅允许本站上传目录（防目录穿越）与 data URL，忽略外部链接 */

@@ -7,6 +7,7 @@
 import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { DB_PATH, SEED, FEISHU } from './config'
+import { parseMatchSources } from './matching/sources'
 import {
   usersSeed,
   itemsSeed,
@@ -25,7 +26,6 @@ import type {
   OperationTarget,
   Claim,
   Match,
-  MatchSource,
   Subscription,
   Notification
 } from '../src/types'
@@ -562,17 +562,13 @@ export function mapClaim(row: Row): Claim {
 }
 
 export function mapMatch(row: Row): Match {
-  const sources = parseArray(row.sources).filter(
-    (item): item is MatchSource =>
-      item === 'legacy' || item === 'semantic' || item === 'vector'
-  )
   return {
     id: String(row.id),
     itemId: String(row.item_id),
     targetId: String(row.target_id),
     score: asNumber(row.score),
     reasons: parseArray(row.reasons),
-    sources,
+    sources: parseMatchSources(row.sources),
     createdAt: asNumber(row.created_at)
   }
 }

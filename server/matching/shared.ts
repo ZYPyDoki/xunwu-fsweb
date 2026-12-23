@@ -5,6 +5,7 @@
  */
 import db, { generateId, mapItem } from '../db'
 import type { LostItem, MatchSource, Subscription } from '../../src/types'
+import { mergeMatchSources, parseMatchSources } from './sources'
 import type { MatchPair } from './types'
 
 const DAY = 86_400_000
@@ -44,6 +45,13 @@ export function sharedTokens(a: Set<string>, b: Set<string>): string[] {
     if (b.has(token)) shared.push(token)
   })
   return shared
+}
+
+/** 参与匹配向量化的物品文本：标题 + 公开描述（隐藏特征 secret 不参与） */
+export function itemText(item: Pick<LostItem, 'title' | 'description'>): string {
+  const title = (item.title || '').trim()
+  const description = (item.description || '').trim()
+  return description ? `${title}。${description}` : title
 }
 
 export function parseTime(value: string): number {
@@ -101,58 +109,53 @@ export function clearMatches(itemId: string): void {
   db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(itemId, itemId)
 }
 
+export interface MatchRecord {
+  itemId: string
+  targetId: string
+  score: number
+  reasons: string[]
+  sources?: MatchSource[]
+}
+
+const insertMatchStmt = db.prepare(
+  `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, sources, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`
+)
+
+/** 统一写入匹配行：分数取整、来源按固定顺序归一化去重 */
+function writeMatchRecords(records: MatchRecord[], now: number): void {
+  records.forEach((record) => {
+    insertMatchStmt.run(
+      generateId('MT'),
+      record.itemId,
+      record.targetId,
+      Math.round(record.score),
+      JSON.stringify(record.reasons),
+      JSON.stringify(mergeMatchSources(record.sources)),
+      now
+    )
+  })
+}
+
 /** 写入匹配结果（Top 5），先清掉该物品相关的旧结果 */
 export function replaceMatches(itemId: string, pairs: MatchPair[]): void {
   clearMatches(itemId)
-  const top = pairs.slice(0, 5)
-  const insert = db.prepare(
-    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, sources, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  )
-  const now = Date.now()
-  db.transaction(() => {
-    top.forEach((pair) => {
-      insert.run(
-        generateId('MT'),
-        itemId,
-        pair.item.id,
-        Math.round(pair.score),
-        JSON.stringify(pair.reasons),
-        JSON.stringify(pair.sources ?? []),
-        now
-      )
-    })
-  })()
+  const records = pairs.slice(0, 5).map((pair) => ({
+    itemId,
+    targetId: pair.item.id,
+    score: pair.score,
+    reasons: pair.reasons,
+    sources: pair.sources
+  }))
+  db.transaction(() => writeMatchRecords(records, Date.now()))()
 }
 
 /** 全量写入匹配结果（先清空整表，供管理员全量重算使用，避免逐条清理丢失双向匹配） */
-export function replaceAllMatches(
-  records: {
-    itemId: string
-    targetId: string
-    score: number
-    reasons: string[]
-    sources?: MatchSource[]
-  }[]
-): void {
-  const insert = db.prepare(
-    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, sources, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  )
+export function replaceAllMatches(records: MatchRecord[]): void {
   const now = Date.now()
   db.transaction(() => {
     db.prepare('DELETE FROM matches').run()
-    records.forEach((record) => {
-      insert.run(
-        generateId('MT'),
-        record.itemId,
-        record.targetId,
-        Math.round(record.score),
-        JSON.stringify(record.reasons),
-        JSON.stringify(record.sources ?? []),
-        now
-      )
-    })
+    writeMatchRecords(records, now)
   })()
 }
 
@@ -198,18 +201,7 @@ export function matchesOf(itemId: string): {
     } catch {
       reasons = []
     }
-    let sources: MatchSource[] = []
-    try {
-      const parsed = JSON.parse(String(row.sources || '[]')) as unknown
-      if (Array.isArray(parsed)) {
-        sources = parsed.filter(
-          (s): s is MatchSource =>
-            s === 'legacy' || s === 'semantic' || s === 'vector'
-        )
-      }
-    } catch {
-      sources = []
-    }
+    const sources = parseMatchSources(row.sources)
     result.push({
       matchId: String(row.match_id),
       score: Number(row.score),

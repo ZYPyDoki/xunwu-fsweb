@@ -2,7 +2,8 @@
  * server/matching/index.ts
  * 匹配模块统一入口：
  *   - 三个独立匹配引擎：legacy（旧规则）、semantic（bge 语义）、vector（Chinese-CLIP 图文向量），
- *     各有独立开关与阈值，可任意组合；结果按目标物品合并，score 取最高、来源取并集；
+ *     通过 ENGINE_DEFS 声明式注册，各有独立开关与阈值，可任意组合；结果按目标物品合并，
+ *     score 取最高、理由去重、来源取并集；
  *   - 路由与策略层只依赖本模块，不直接接触具体引擎实现；
  *   - 语义 / 向量模型失败时只跳过该引擎并记录日志，不影响其它引擎与主流程。
  */
@@ -22,33 +23,46 @@ import {
 } from './shared'
 import { removeItemVectors } from './vectorStore'
 import { VECTOR_STORE_READY } from '../db'
+import { mergeMatchSources } from './sources'
 import type { MatchEngine, MatchEngineId, MatchPair } from './types'
 
 export { clearMatches, matchesOf, removeItemVectors, subscriptionHits }
+export { matchSourceLabel } from './sources'
 export type { MatchEngine, MatchEngineId, MatchPair }
 export { embedderStatus, clipModelStatus, VECTOR_STORE_READY }
 
-const ENGINES: Record<MatchEngineId, MatchEngine> = {
-  legacy: legacyEngine,
-  semantic: semanticEngine,
-  vector: vectorEngine
+interface EngineDef {
+  id: MatchEngineId
+  engine: MatchEngine
+  /** 阈值设置键 */
+  thresholdKey: string
+  defaultThreshold: number
+  /** 可选：该引擎依赖的模型预加载函数 */
+  preload?: () => Promise<unknown>
 }
-const ENGINE_ORDER: MatchEngineId[] = ['legacy', 'semantic', 'vector']
-const THRESHOLD_KEYS: Record<MatchEngineId, string> = {
-  legacy: 'match_threshold',
-  semantic: 'semantic_threshold',
-  vector: 'vector_threshold'
-}
-const DEFAULT_THRESHOLDS: Record<MatchEngineId, number> = {
-  legacy: 65,
-  semantic: 60,
-  vector: 60
-}
-const SOURCE_LABELS: Record<MatchSource, string> = {
-  legacy: '旧版规则匹配',
-  semantic: '语义匹配',
-  vector: '向量匹配'
-}
+
+const ENGINE_DEFS: EngineDef[] = [
+  {
+    id: 'legacy',
+    engine: legacyEngine,
+    thresholdKey: 'match_threshold',
+    defaultThreshold: 65
+  },
+  {
+    id: 'semantic',
+    engine: semanticEngine,
+    thresholdKey: 'semantic_threshold',
+    defaultThreshold: 60,
+    preload: loadEmbedder
+  },
+  {
+    id: 'vector',
+    engine: vectorEngine,
+    thresholdKey: 'vector_threshold',
+    defaultThreshold: 60,
+    preload: loadClip
+  }
+]
 
 export interface EngineSetting {
   enabled: boolean
@@ -64,38 +78,50 @@ export interface MatchingSettings {
   vectorStoreReady: boolean
 }
 
-function readThreshold(engine: MatchEngineId): number {
-  const fallback = DEFAULT_THRESHOLDS[engine]
-  const raw = Number(getSetting(THRESHOLD_KEYS[engine], String(fallback)))
-  return Number.isFinite(raw) && raw >= 30 && raw <= 100 ? raw : fallback
+function enabledSettingKey(id: MatchEngineId): string {
+  return `match_${id}_enabled`
 }
 
-/** 旧版单引擎设置 match_engine 的兼容迁移：新开关未写入时按旧值推导 */
-function legacySwitches(): { legacy: boolean; semantic: boolean } {
+function readThreshold(def: EngineDef): number {
+  const raw = Number(getSetting(def.thresholdKey, String(def.defaultThreshold)))
+  return Number.isFinite(raw) && raw >= 30 && raw <= 100 ? raw : def.defaultThreshold
+}
+
+/**
+ * 读取三个引擎开关：
+ * - legacy / semantic 兼容旧版单引擎设置 match_engine（未写入新开关时按旧值推导）；
+ * - vector 默认关闭，由管理员在「匹配引擎」页面开启。
+ */
+function readEngineSwitches(): Record<MatchEngineId, boolean> {
   const explicitLegacy = getSetting('match_legacy_enabled', '')
   const explicitSemantic = getSetting('match_semantic_enabled', '')
+  let legacy: boolean
+  let semantic: boolean
   if (explicitLegacy !== '' || explicitSemantic !== '') {
-    return {
-      legacy: explicitLegacy === '1',
-      semantic: explicitSemantic !== '' ? explicitSemantic === '1' : true
-    }
+    legacy = explicitLegacy === '1'
+    semantic = explicitSemantic !== '' ? explicitSemantic === '1' : true
+  } else {
+    const old = getSetting('match_engine', 'semantic')
+    legacy = old === 'legacy'
+    semantic = !legacy
   }
-  const old = getSetting('match_engine', 'semantic')
-  return old === 'legacy'
-    ? { legacy: true, semantic: false }
-    : { legacy: false, semantic: true }
+  return {
+    legacy,
+    semantic,
+    vector: getSetting('match_vector_enabled', '0') === '1'
+  }
 }
 
 export function engineSettings(): EngineSettings {
-  const switches = legacySwitches()
-  return {
-    legacy: { enabled: switches.legacy, threshold: readThreshold('legacy') },
-    semantic: { enabled: switches.semantic, threshold: readThreshold('semantic') },
-    vector: {
-      enabled: getSetting('match_vector_enabled', '0') === '1',
-      threshold: readThreshold('vector')
+  const switches = readEngineSwitches()
+  const settings = {} as EngineSettings
+  for (const def of ENGINE_DEFS) {
+    settings[def.id] = {
+      enabled: switches[def.id],
+      threshold: readThreshold(def)
     }
   }
+  return settings
 }
 
 export function matchingSettings(): MatchingSettings {
@@ -109,22 +135,30 @@ export function matchingSettings(): MatchingSettings {
 
 export function saveMatchingSettings(input: EngineSettings): MatchingSettings {
   const normalized = {} as EngineSettings
-  for (const id of ENGINE_ORDER) {
-    const raw = input[id]
+  for (const def of ENGINE_DEFS) {
+    const raw = input[def.id]
     const threshold = Number(raw?.threshold)
-    normalized[id] = {
+    normalized[def.id] = {
       enabled: Boolean(raw?.enabled),
       threshold:
         Number.isFinite(threshold) && threshold >= 30 && threshold <= 100
           ? Math.round(threshold)
-          : DEFAULT_THRESHOLDS[id]
+          : def.defaultThreshold
     }
-    setSetting(`match_${id}_enabled`, normalized[id].enabled ? '1' : '0')
-    setSetting(THRESHOLD_KEYS[id], String(normalized[id].threshold))
+    setSetting(enabledSettingKey(def.id), normalized[def.id].enabled ? '1' : '0')
+    setSetting(def.thresholdKey, String(normalized[def.id].threshold))
   }
   // 保存后后台预热新开启的模型，不阻塞接口响应
   preloadMatchingEngine()
   return matchingSettings()
+}
+
+const WARMUP_STEPS: Record<
+  'semantic' | 'vector',
+  { label: string; run: () => Promise<unknown> }
+> = {
+  semantic: { label: '语义模型', run: loadEmbedder },
+  vector: { label: '向量模型', run: loadClip }
 }
 
 /** 管理员手动加载指定模型（semantic / vector / all） */
@@ -132,14 +166,12 @@ export async function warmupMatchingModel(
   kind: 'semantic' | 'vector' | 'all'
 ): Promise<{ ok: boolean; message: string; settings: MatchingSettings }> {
   try {
+    const keys: ('semantic' | 'vector')[] =
+      kind === 'all' ? ['semantic', 'vector'] : [kind]
     const messages: string[] = []
-    if (kind === 'semantic' || kind === 'all') {
-      await loadEmbedder()
-      messages.push('语义模型已加载')
-    }
-    if (kind === 'vector' || kind === 'all') {
-      await loadClip()
-      messages.push('向量模型已加载')
+    for (const key of keys) {
+      await WARMUP_STEPS[key].run()
+      messages.push(`${WARMUP_STEPS[key].label}已加载`)
     }
     return { ok: true, message: messages.join('；'), settings: matchingSettings() }
   } catch (error) {
@@ -149,13 +181,6 @@ export async function warmupMatchingModel(
       settings: matchingSettings()
     }
   }
-}
-
-/** 匹配来源的可读标注：语义匹配 / 向量匹配 / 语义匹配 + 向量匹配 等 */
-export function matchSourceLabel(sources?: MatchSource[]): string {
-  const set = new Set(sources ?? [])
-  const labels = ENGINE_ORDER.filter((id) => set.has(id)).map((id) => SOURCE_LABELS[id])
-  return labels.length > 0 ? labels.join(' + ') : '匹配'
 }
 
 interface MergedMatch {
@@ -171,14 +196,16 @@ function mergeEnginePairs(
   engineId: MatchEngineId
 ): void {
   for (const pair of pairs) {
-    const sources = pair.sources?.length ? pair.sources : [engineId]
+    const sources = mergeMatchSources(
+      pair.sources?.length ? pair.sources : [engineId]
+    )
     const existing = merged.get(pair.item.id)
     if (!existing) {
       merged.set(pair.item.id, {
         item: pair.item,
         score: pair.score,
         reasons: [...new Set(pair.reasons)],
-        sources: [...sources]
+        sources
       })
       continue
     }
@@ -186,28 +213,26 @@ function mergeEnginePairs(
     for (const reason of pair.reasons) {
       if (!existing.reasons.includes(reason)) existing.reasons.push(reason)
     }
-    for (const source of sources) {
-      if (!existing.sources.includes(source)) existing.sources.push(source)
-    }
+    existing.sources = mergeMatchSources(existing.sources, sources)
   }
 }
 
 /** 运行所有已开启引擎并合并结果（不写库），失败引擎跳过 */
 async function computeMergedCandidates(itemId: string): Promise<MatchPair[]> {
   const cfg = engineSettings()
-  const enabled = ENGINE_ORDER.filter((id) => cfg[id].enabled)
-  if (enabled.length === 0) return []
+  const enabledDefs = ENGINE_DEFS.filter((def) => cfg[def.id].enabled)
+  if (enabledDefs.length === 0) return []
 
   const merged = new Map<string, MergedMatch>()
-  for (const id of enabled) {
+  for (const def of enabledDefs) {
     try {
-      const pairs = await ENGINES[id].computeMatches(itemId, cfg[id].threshold, {
+      const pairs = await def.engine.computeMatches(itemId, cfg[def.id].threshold, {
         persist: false
       })
-      mergeEnginePairs(merged, pairs, id)
+      mergeEnginePairs(merged, pairs, def.id)
     } catch (error) {
       console.warn(
-        `[matching] 引擎 ${id} 计算失败：${error instanceof Error ? error.message : String(error)}`
+        `[matching] 引擎 ${def.id} 计算失败：${error instanceof Error ? error.message : String(error)}`
       )
     }
   }
@@ -229,20 +254,14 @@ export async function computeMatchesFor(itemId: string): Promise<MatchPair[]> {
   return pairs
 }
 
-/** 服务启动时预加载已开启引擎对应的模型，避免首次匹配等待 */
+/** 服务启动或保存设置时预加载已开启引擎对应的模型，避免首次匹配等待 */
 export function preloadMatchingEngine(): void {
   const cfg = engineSettings()
-  if (cfg.semantic.enabled) {
-    void loadEmbedder().catch((error) => {
+  for (const def of ENGINE_DEFS) {
+    if (!cfg[def.id].enabled || !def.preload) continue
+    void def.preload().catch((error) => {
       console.warn(
-        `[matching] 语义模型预加载失败：${error instanceof Error ? error.message : String(error)}`
-      )
-    })
-  }
-  if (cfg.vector.enabled) {
-    void loadClip().catch((error) => {
-      console.warn(
-        `[matching] 向量模型预加载失败：${error instanceof Error ? error.message : String(error)}`
+        `[matching] 引擎 ${def.id} 模型预加载失败：${error instanceof Error ? error.message : String(error)}`
       )
     })
   }
