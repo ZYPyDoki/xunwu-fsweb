@@ -172,15 +172,15 @@
         <a-button v-else-if="item.status === 'offline'" long type="primary" @click="onRelist">
           重新上架
         </a-button>
-        <a-button
-          v-else-if="item.status === 'resolved' && approvedClaim"
-          long
-          type="primary"
-          @click="onReturn(approvedClaim.id)"
-        >
-          确认归还并归档
+        <template v-else-if="item.status === 'resolved' && approvedClaim">
+          <a-button type="primary" long @click="onReturn(approvedClaim.id)">
+            确认归还并归档
+          </a-button>
+          <a-button long @click="onRelist">取消认领并重新上架</a-button>
+        </template>
+        <a-button v-else long disabled>
+          {{ item.status === 'archived' ? '已归还归档' : '已认领待归还' }}
         </a-button>
-        <a-button v-else long disabled>已归还归档</a-button>
       </template>
 
       <template v-else>
@@ -452,10 +452,13 @@ function onOffline(): void {
 
 function onRelist(): void {
   if (!item.value) return
+  const resolved = item.value.status === 'resolved'
   warningConfirm({
-    title: '重新上架',
-    content: '重新上架将重置有效期，并撤销进行中的认领申请。',
-    okText: '确认上架',
+    title: resolved ? '取消认领并重新上架' : '重新上架',
+    content: resolved
+      ? '将撤销已通过的认领，物品重新上架并重置有效期，确定吗？'
+      : '重新上架将重置有效期，并撤销进行中的认领申请。',
+    okText: resolved ? '取消认领并上架' : '确认上架',
     onOk: async () => {
       const ok = await itemStore.setStatus(item.value!.id, 'active')
       if (ok) await loadDetail(item.value!.id)

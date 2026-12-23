@@ -14,10 +14,17 @@ import { Router } from 'express'
 import db, { generateId, mapClaim, writeLog } from '../db'
 import { requireAdmin, requireAuth } from '../auth'
 import { currentUser, findItem, forbidden, paging, parseBody, zod } from '../http'
+import { clearMatches } from '../matching'
 import { pushNotification } from '../notify'
-import { safeLabel } from '../policy'
+import { runExpiry, safeLabel } from '../policy'
 
 const router = Router()
+
+/** 认领相关操作前先做超期下架，防止对已超期物品发起/核验认领 */
+router.use((_req, _res, next) => {
+  runExpiry()
+  next()
+})
 
 interface ItemRow extends Record<string, unknown> {
   id: string
@@ -50,6 +57,7 @@ const claimCreateSchema = zod.object({
 /* ------------------------------ 申请 ------------------------------ */
 
 router.post('/claims', requireAuth, (req, res) => {
+  // 说明：runExpiry 已在此路由中间件执行，超期物品会被置为 offline，下面状态校验会拦截
   const data = parseBody(claimCreateSchema, req, res)
   if (!data) return
   const row = findItem(data.itemId) as ItemRow | undefined
@@ -189,6 +197,13 @@ router.patch('/claims/:id/review', requireAuth, (req, res) => {
       res.status(400).json({ message: '物品状态已变化，无法通过核验' })
       return
     }
+    // 同一物品的其他待核验申请：自动拒绝并通知，避免申请人一直卡在待核验
+    const others = db
+      .prepare(
+        `SELECT id, claimant_id FROM claims
+         WHERE item_id = ? AND status = 'pending' AND id <> ?`
+      )
+      .all(itemId, req.params.id) as { id: string; claimant_id: string }[]
     db.transaction(() => {
       db.prepare(
         `UPDATE claims SET status = 'approved', reviewer_id = ?, review_note = ?, reviewed_at = ?
@@ -203,6 +218,8 @@ router.patch('/claims/:id/review', requireAuth, (req, res) => {
         claimantId,
         itemId
       )
+      // 已锁定认领，清理匹配关系，不再参与后续匹配
+      clearMatches(itemId)
     })()
 
     pushNotification({
@@ -212,6 +229,16 @@ router.patch('/claims/:id/review', requireAuth, (req, res) => {
       content: `${labelOf(row)} 请与发布者确认交接，归还后由对方确认归档`,
       itemId,
       dedupeKey: `review:${req.params.id}`
+    })
+    others.forEach((other) => {
+      pushNotification({
+        userId: other.claimant_id,
+        type: 'verify',
+        title: '认领申请已自动取消',
+        content: `${labelOf(row)} 已通过其他申请核验，您的申请未能通过`,
+        itemId,
+        dedupeKey: `review-auto:${other.id}`
+      })
     })
     if (user.role === 'admin') {
       writeLog({
@@ -272,6 +299,10 @@ router.post('/claims/:id/return', requireAuth, (req, res) => {
   }
   if (String(claim.status) !== 'approved') {
     res.status(400).json({ message: '需先通过核验才能确认归还' })
+    return
+  }
+  if (String(row.status) !== 'resolved') {
+    res.status(400).json({ message: '物品当前状态不可确认归还，请检查是否已下架或重新上架' })
     return
   }
 

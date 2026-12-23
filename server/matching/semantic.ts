@@ -24,7 +24,7 @@ import {
   timeDiffDays,
   tokenize
 } from './shared'
-import type { MatchEngine, MatchPair, ScoreResult } from './types'
+import type { ComputeOptions, MatchEngine, MatchPair, ScoreResult } from './types'
 
 /** 各维度权重（合计 100） */
 export const SEMANTIC_WEIGHTS = {
@@ -227,9 +227,11 @@ async function vectorsFor(items: LostItem[]): Promise<Map<string, number[]>> {
 
 export async function computeSemanticMatches(
   itemId: string,
-  threshold: number
+  threshold: number,
+  options: ComputeOptions = {}
 ): Promise<MatchPair[]> {
-  clearMatches(itemId)
+  const persist = options.persist !== false
+  if (persist) clearMatches(itemId)
   const item = loadActiveItem(itemId)
   if (!item) return []
 
@@ -252,7 +254,7 @@ export async function computeSemanticMatches(
   }
   pairs.sort((a, b) => b.score - a.score)
   const top = pairs.slice(0, 5)
-  replaceMatches(itemId, top)
+  if (persist) replaceMatches(itemId, top)
   return top
 }
 

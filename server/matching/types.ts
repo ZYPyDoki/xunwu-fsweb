@@ -17,9 +17,18 @@ export interface MatchPair {
   reasons: string[]
 }
 
+export interface ComputeOptions {
+  /** 是否清理并写入 matches 表（默认 true；全量重算时传 false 统一去重写入） */
+  persist?: boolean
+}
+
 /** 匹配引擎接口：threshold 为 0-100 的阈值，返回超过阈值的 Top 匹配 */
 export interface MatchEngine {
   id: MatchEngineId
   label: string
-  computeMatches(itemId: string, threshold: number): Promise<MatchPair[]>
+  computeMatches(
+    itemId: string,
+    threshold: number,
+    options?: ComputeOptions
+  ): Promise<MatchPair[]>
 }

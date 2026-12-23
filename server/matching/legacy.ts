@@ -4,7 +4,7 @@
  * 行为与原 match.ts 完全一致，供管理员在后台切换使用。
  */
 import type { ItemCategory, ItemType, LostItem } from '../../src/types'
-import type { MatchEngine, MatchPair, ScoreResult } from './types'
+import type { ComputeOptions, MatchEngine, MatchPair, ScoreResult } from './types'
 import {
   clearMatches,
   loadActiveItem,
@@ -90,9 +90,11 @@ export function scorePair(a: MatchableItem, b: MatchableItem): ScoreResult | nul
 
 export async function computeLegacyMatches(
   itemId: string,
-  threshold: number
+  threshold: number,
+  options: ComputeOptions = {}
 ): Promise<MatchPair[]> {
-  clearMatches(itemId)
+  const persist = options.persist !== false
+  if (persist) clearMatches(itemId)
   const item = loadActiveItem(itemId)
   if (!item) return []
 
@@ -105,7 +107,7 @@ export async function computeLegacyMatches(
   }
   pairs.sort((a, b) => b.score - a.score)
   const top = pairs.slice(0, 5)
-  replaceMatches(itemId, top)
+  if (persist) replaceMatches(itemId, top)
   return top
 }
 

@@ -7,7 +7,7 @@
  * 路由层只调用这里，不各自实现规则。
  */
 import db, { getSetting, mapItem, mapSubscription } from './db'
-import { computeMatchesFor, subscriptionHits } from './matching'
+import { clearMatches, computeMatchesFor, subscriptionHits } from './matching'
 import { pushNotification } from './notify'
 import type { ItemCategory, ItemStatus, ItemType, LostItem, User } from '../src/types'
 
@@ -50,30 +50,101 @@ export function safeLabel(item: Pick<LostItem, 'title' | 'sensitive' | 'category
   return item.sensitive ? `${item.category}类敏感物品（登录核验）` : `「${item.title}」`
 }
 
-/** 超期自动下架，返回本次被下架的物品 */
-export function sweepExpired(): { id: string; publisherId: string; title: string }[] {
+export interface CancelledClaim {
+  id: string
+  claimantId: string
+  itemId: string
+}
+
+/**
+ * 撤销某物品上未完成的认领申请（待核验 / 已通过待归还）。
+ * 用于物品下架、超期、重新上架与认领取消；返回被撤销的申请，便于通知申请人。
+ */
+export function cancelOpenClaims(itemId: string, note: string): CancelledClaim[] {
   const rows = db
     .prepare(
-      `SELECT id, publisher_id, title FROM items
-       WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?`
+      `SELECT id, claimant_id FROM claims
+       WHERE item_id = ? AND status IN ('pending','approved')`
     )
-    .all(Date.now()) as { id: string; publisher_id: string; title: string }[]
+    .all(itemId) as { id: string; claimant_id: string }[]
   if (rows.length === 0) return []
   const update = db.prepare(
-    `UPDATE items SET status = 'offline', offline_reason = 'expired' WHERE id = ? AND status = 'active'`
+    `UPDATE claims SET status = 'cancelled', review_note = ?, reviewed_at = ?
+     WHERE id = ? AND status IN ('pending','approved')`
   )
-  db.transaction(() => rows.forEach((row) => update.run(row.id)))()
-  return rows.map((row) => ({ id: row.id, publisherId: row.publisher_id, title: row.title }))
+  const now = Date.now()
+  rows.forEach((row) => update.run(note, now, row.id))
+  return rows.map((row) => ({ id: row.id, claimantId: row.claimant_id, itemId }))
+}
+
+export interface ExpiredItem {
+  id: string
+  publisherId: string
+  title: string
+  type: ItemType
+}
+
+/** 超期自动下架：同步撤销未完成认领、清理匹配关系并通知相关人，返回本次被下架的物品 */
+export function sweepExpired(): ExpiredItem[] {
+  const rows = db
+    .prepare(
+      `SELECT id, publisher_id, title, type, sensitive, category FROM items
+       WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at < ?`
+    )
+    .all(Date.now()) as {
+    id: string
+    publisher_id: string
+    title: string
+    type: ItemType
+    sensitive: number
+    category: ItemCategory
+  }[]
+  if (rows.length === 0) return []
+  const update = db.prepare(
+    `UPDATE items SET status = 'offline', offline_reason = 'expired', claimed_by = NULL
+     WHERE id = ? AND status = 'active'`
+  )
+  db.transaction(() => {
+    rows.forEach((row) => {
+      update.run(row.id)
+      const cancelled = cancelOpenClaims(row.id, '物品已超期下架，申请已取消')
+      clearMatches(row.id)
+      const label = safeLabel({
+        title: row.title,
+        sensitive: Number(row.sensitive) === 1,
+        category: row.category
+      })
+      cancelled.forEach((claim) => {
+        pushNotification({
+          userId: claim.claimantId,
+          type: 'expire',
+          title: '认领申请已取消',
+          content: `${label} 已超期下架，您的申请已自动取消`,
+          itemId: row.id,
+          dedupeKey: `expire-claim:${claim.id}`
+        })
+      })
+    })
+  })()
+  return rows.map((row) => ({
+    id: row.id,
+    publisherId: row.publisher_id,
+    title: row.title,
+    type: row.type
+  }))
 }
 
 /** 超期通知：每个物品只提醒一次 */
-export function notifyExpired(rows: { id: string; publisherId: string; title: string }[]): void {
+export function notifyExpired(rows: ExpiredItem[]): void {
   rows.forEach((row) => {
+    const lost = row.type === 'lost'
     pushNotification({
       userId: row.publisherId,
       type: 'expire',
       title: `「${row.title}」已超期自动下架`,
-      content: '超过有效期未认领，系统已自动下架；仍需招领可重新上架',
+      content: lost
+        ? '超过有效期未找回，系统已自动下架；仍可重新上架继续寻找'
+        : '超过有效期未认领，系统已自动下架；仍需招领可重新上架',
       itemId: row.id,
       dedupeKey: `expire:${row.id}`
     })
@@ -146,13 +217,17 @@ export async function announceItem(itemId: string): Promise<void> {
     const lines = pairs
       .slice(0, 3)
       .map((pair) => `${safeLabel(pair.item)}（匹配度 ${pair.score}%）`)
+    const targetKey = pairs
+      .map((pair) => pair.item.id)
+      .sort()
+      .join(',')
     pushNotification({
       userId: item.publisherId,
       type: 'match',
       title: `你的${itemTypeText(item.type)}有 ${pairs.length} 条新的可能匹配`,
       content: lines.join('；'),
       itemId: item.id,
-      dedupeKey: `match:${item.id}`
+      dedupeKey: `match:${item.id}:${targetKey}`
     })
 
     // 被匹配到的既有物品发布者：各自收到一条

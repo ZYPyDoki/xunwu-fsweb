@@ -76,16 +76,21 @@ export function loadActiveItem(itemId: string): LostItem | null {
   return item
 }
 
-/** 候选：异类型、同分类、进行中、未超期、非同一发布者 */
+/**
+ * 候选：另一方「未匹配成功」的记录 —— 异类型、同分类、状态仍为进行中（active）、未超期、非同一发布者。
+ * 丢失 / 捡到任一方新提交都会走这里，因此历史提交但当时没匹配上的记录会在另一方出现后被重新比对；
+ * 已经通过核验认领（resolved）/ 下架（offline）/ 归档（archived）的记录不再参与匹配。
+ */
 export function loadCandidates(item: LostItem): LostItem[] {
+  const oppositeType = item.type === 'lost' ? 'found' : 'lost'
   const rows = db
     .prepare(
       `SELECT * FROM items
-       WHERE id <> ? AND type <> ? AND category = ? AND status = 'active'
+       WHERE id <> ? AND type = ? AND category = ? AND status = 'active'
          AND publisher_id <> ?
          AND (expires_at IS NULL OR expires_at > ?)`
     )
-    .all(item.id, item.type, item.category, item.publisherId, Date.now()) as Record<
+    .all(item.id, oppositeType, item.category, item.publisherId, Date.now()) as Record<
     string,
     unknown
   >[]
@@ -113,6 +118,30 @@ export function replaceMatches(itemId: string, pairs: MatchPair[]): void {
         pair.item.id,
         Math.round(pair.score),
         JSON.stringify(pair.reasons),
+        now
+      )
+    })
+  })()
+}
+
+/** 全量写入匹配结果（先清空整表，供管理员全量重算使用，避免逐条清理丢失双向匹配） */
+export function replaceAllMatches(
+  records: { itemId: string; targetId: string; score: number; reasons: string[] }[]
+): void {
+  const insert = db.prepare(
+    `INSERT OR REPLACE INTO matches (id, item_id, target_id, score, reasons, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+  const now = Date.now()
+  db.transaction(() => {
+    db.prepare('DELETE FROM matches').run()
+    records.forEach((record) => {
+      insert.run(
+        generateId('MT'),
+        record.itemId,
+        record.targetId,
+        Math.round(record.score),
+        JSON.stringify(record.reasons),
         now
       )
     })
@@ -149,6 +178,9 @@ export function matchesOf(itemId: string): {
     if (!other) continue
     const item = mapItem(other)
     if (item.status !== 'active') continue
+    if (item.expiresAt !== null && item.expiresAt !== undefined && item.expiresAt < Date.now()) {
+      continue
+    }
     let reasons: string[] = []
     try {
       const parsed = JSON.parse(String(row.reasons || '[]')) as unknown

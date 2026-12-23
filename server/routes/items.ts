@@ -16,16 +16,37 @@ import {
   zod
 } from '../http'
 import { matchesOf } from '../matching'
+import { pushNotification } from '../notify'
 import {
   announceItem,
   assertStatusTransition,
+  cancelOpenClaims,
   detectSensitive,
   expireAtFromNow,
   runExpiry,
+  safeLabel,
   serializeItem
 } from '../policy'
 
 const router = Router()
+
+/** 物品下架 / 重新上架撤销申请时通知申请人，闭环留痕 */
+function notifyCancelledClaims(
+  claims: { id: string; claimantId: string; itemId: string }[],
+  content: string,
+  label = ''
+): void {
+  claims.forEach((claim) => {
+    pushNotification({
+      userId: claim.claimantId,
+      type: 'verify',
+      title: '认领申请已取消',
+      content: label ? `${label} ${content}` : content,
+      itemId: claim.itemId,
+      dedupeKey: `cancel:${claim.id}`
+    })
+  })
+}
 
 /** 每次物品请求前先做一次超期下架，保证列表与详情即时一致 */
 router.use((_req, _res, next) => {
@@ -418,25 +439,39 @@ router.patch('/items/:id/status', requireAuth, async (req, res) => {
   }
 
   if (data.status === 'offline') {
-    db.prepare(
-      `UPDATE items SET status = 'offline', offline_reason = 'manual', claimed_by = NULL WHERE id = ?`
-    ).run(req.params.id)
-    db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(
-      req.params.id,
-      req.params.id
-    )
+    let cancelled: { id: string; claimantId: string; itemId: string }[] = []
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE items SET status = 'offline', offline_reason = 'manual', claimed_by = NULL WHERE id = ?`
+      ).run(req.params.id)
+      cancelled = cancelOpenClaims(req.params.id, '物品已下架，申请已取消')
+      db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(
+        req.params.id,
+        req.params.id
+      )
+    })()
+    const label = safeLabel({
+      title: String(row.title),
+      sensitive: Number(row.sensitive) === 1,
+      category: String(row.category) as never
+    })
+    notifyCancelledClaims(cancelled, '已下架，您的申请已自动取消', label)
   } else {
-    // 重新上架：撤销进行中的认领，重置有效期，重新参与匹配
+    // 重新上架：撤销进行中的认领（含已通过待归还），重置有效期，重新参与匹配
+    let cancelled: { id: string; claimantId: string; itemId: string }[] = []
     db.transaction(() => {
       db.prepare(
         `UPDATE items SET status = 'active', offline_reason = '', claimed_by = NULL,
                 expires_at = ? WHERE id = ?`
       ).run(expireAtFromNow(), req.params.id)
-      db.prepare(
-        `UPDATE claims SET status = 'cancelled', review_note = '物品已重新上架，认领撤销', reviewed_at = ?
-         WHERE item_id = ? AND status IN ('pending','approved')`
-      ).run(Date.now(), req.params.id)
+      cancelled = cancelOpenClaims(req.params.id, '物品已重新上架，原认领已撤销')
     })()
+    const label = safeLabel({
+      title: String(row.title),
+      sensitive: Number(row.sensitive) === 1,
+      category: String(row.category) as never
+    })
+    notifyCancelledClaims(cancelled, '已重新上架，原申请已撤销，可重新提交', label)
     await announceItem(req.params.id)
   }
 
@@ -455,7 +490,7 @@ router.patch('/items/:id/status', requireAuth, async (req, res) => {
   res.json({ ok: true, status: data.status, claimedBy: null })
 })
 
-router.post('/items/batch-status', requireAdmin, (req, res) => {
+router.post('/items/batch-status', requireAdmin, async (req, res) => {
   const data = parseBody(
     zod.object({
       ids: zod.array(zod.string()).min(1, '请选择物品').max(1000),
@@ -473,12 +508,35 @@ router.post('/items/batch-status', requireAdmin, (req, res) => {
       : db.prepare(
           `UPDATE items SET status = 'active', offline_reason = '', claimed_by = NULL, expires_at = ? WHERE id = ?`
         )
-  db.transaction(() =>
+  let cancelled: { id: string; claimantId: string; itemId: string }[] = []
+  db.transaction(() => {
     data.ids.forEach((id) => {
-      if (data.status === 'offline') update.run(id)
-      else update.run(expireAtFromNow(), id)
+      if (data.status === 'offline') {
+        update.run(id)
+        cancelled = cancelled.concat(
+          cancelOpenClaims(id, '物品已下架，申请已取消')
+        )
+        db.prepare('DELETE FROM matches WHERE item_id = ? OR target_id = ?').run(id, id)
+      } else {
+        update.run(expireAtFromNow(), id)
+        cancelled = cancelled.concat(
+          cancelOpenClaims(id, '物品已重新上架，原认领已撤销')
+        )
+      }
     })
-  )()
+  })()
+  notifyCancelledClaims(
+    cancelled,
+    data.status === 'offline'
+      ? '物品已下架，您的申请已自动取消'
+      : '物品已重新上架，原申请已撤销，可重新提交'
+  )
+  // 批量重新上架后同样重新参与匹配，避免批量操作绕过匹配闭环
+  if (data.status === 'active') {
+    for (const id of data.ids) {
+      await announceItem(id)
+    }
+  }
   writeLog({
     operator: currentUser(req),
     action: 'batch-offline-item',

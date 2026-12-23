@@ -13,12 +13,14 @@ import {
 import { legacyEngine } from './legacy'
 import { semanticEngine } from './semantic'
 import {
+  clearMatches,
   matchesOf,
+  replaceAllMatches,
   subscriptionHits
 } from './shared'
 import type { MatchEngine, MatchEngineId, MatchPair } from './types'
 
-export { matchesOf, subscriptionHits }
+export { clearMatches, matchesOf, subscriptionHits }
 export type { MatchEngine, MatchEngineId, MatchPair }
 export { embedderStatus }
 
@@ -137,7 +139,10 @@ export function preloadMatchingEngine(): void {
   })
 }
 
-/** 按当前引擎重算全部进行中物品的匹配（不产生通知，仅更新匹配结果） */
+/**
+ * 按当前引擎重算全部进行中物品的匹配（不产生通知，仅更新匹配结果）。
+ * 先按物品计算候选（不落库），按无序对去重后一次性写入，避免逐条清理导致双向匹配丢失。
+ */
 export async function recomputeAllMatches(): Promise<{ total: number; matched: number }> {
   const rows = db
     .prepare(`SELECT id FROM items WHERE status = 'active'`)
@@ -145,20 +150,48 @@ export async function recomputeAllMatches(): Promise<{ total: number; matched: n
   const engineId = matchEngineId()
   const threshold = engineId === 'legacy' ? legacyThreshold() : semanticThreshold()
   const engine = ENGINES[engineId]
-  db.prepare('DELETE FROM matches').run()
+  const pairMap = new Map<
+    string,
+    { itemId: string; targetId: string; score: number; reasons: string[] }
+  >()
+  const matchedItems = new Set<string>()
 
-  let matched = 0
   for (const row of rows) {
+    let pairs: MatchPair[] = []
     try {
-      const pairs = await engine.computeMatches(row.id, threshold)
-      if (pairs.length > 0) matched += 1
+      pairs = await engine.computeMatches(row.id, threshold, { persist: false })
     } catch (error) {
       console.warn(
         `[matching] 重算 ${row.id} 失败：${error instanceof Error ? error.message : String(error)}`
       )
+      if (engineId === 'semantic') {
+        try {
+          pairs = await legacyEngine.computeMatches(row.id, legacyThreshold(), {
+            persist: false
+          })
+        } catch {
+          pairs = []
+        }
+      }
+    }
+    if (pairs.length > 0) matchedItems.add(row.id)
+    for (const pair of pairs) {
+      const a = row.id
+      const b = pair.item.id
+      const key = a < b ? `${a}|${b}` : `${b}|${a}`
+      if (!pairMap.has(key)) {
+        pairMap.set(key, {
+          itemId: a,
+          targetId: b,
+          score: pair.score,
+          reasons: pair.reasons
+        })
+      }
     }
   }
-  return { total: rows.length, matched }
+
+  replaceAllMatches([...pairMap.values()])
+  return { total: rows.length, matched: matchedItems.size }
 }
 
 export type { LostItem }
